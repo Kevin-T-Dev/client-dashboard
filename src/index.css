@@ -88,8 +88,11 @@ input[type="number"] {
   }
 }
 
+/* `backwards`, not `both`: `both` would keep transform: translateY(0) after the animation, and a
+   transformed ancestor becomes the containing block for position: fixed descendants, which
+   offsets the drag-and-drop overlay from the cursor. */
 .animate-fade-in {
-  animation: fade-in 320ms ease-out both;
+  animation: fade-in 320ms ease-out backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

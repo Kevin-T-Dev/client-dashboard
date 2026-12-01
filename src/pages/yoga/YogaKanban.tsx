@@ -282,12 +282,14 @@ function SortableTask({ task, onOpen }: { task: Task; onOpen: () => void }) {
   const style = { transform: CSS.Translate.toString(transform), transition }
   return (
     <div ref={setNodeRef} style={style} className={cn(isDragging && 'opacity-40')}>
-      <TaskCardView task={task} onOpen={onOpen} dragging={isDragging} dragProps={{ ...attributes, ...listeners }} />
+      <TaskCardView task={task} onOpen={onOpen} dragProps={{ ...attributes, ...listeners }} />
     </div>
   )
 }
 
 const priorityTone = { high: 'danger', medium: 'warning', low: 'neutral' } as const
+/** Area tones avoid the priority colours (red/amber) so one colour never means two things on a card. */
+const areaTone = { yoga: 'brand', appointments: 'accent', others: 'info' } as const
 
 function shownArea(area: Task['area'] | string): TaskArea {
   return area === 'appointments' ? 'appointments' : area === 'others' ? 'others' : 'yoga'
@@ -317,7 +319,7 @@ function TaskCardView({ task, onOpen, dragging, dragProps }: TaskCardViewProps) 
         }
       }}
       className={cn(
-        'w-full cursor-grab touch-none rounded-lg border border-stone-200 bg-white p-3 text-left shadow-xs active:cursor-grabbing',
+        'flex min-h-[4.5rem] w-full cursor-grab touch-none flex-col rounded-lg border border-stone-200 bg-white p-3 text-left shadow-xs active:cursor-grabbing',
         dragging && 'rotate-1 cursor-grabbing shadow-lg ring-2 ring-brand-300',
       )}
       {...dragProps}
@@ -326,16 +328,8 @@ function TaskCardView({ task, onOpen, dragging, dragProps }: TaskCardViewProps) 
         {task.title}
       </p>
       {task.description && <p className="mt-1 line-clamp-2 text-xs text-stone-500">{task.description}</p>}
-      <div className="mt-2 flex flex-wrap gap-1">
-        <Badge
-          tone={
-            area === 'appointments'
-              ? 'accent'
-              : area === 'others'
-              ? 'warning'
-              : 'brand'
-          }
-        >
+      <div className="mt-auto flex flex-wrap gap-1 pt-2">
+        <Badge tone={areaTone[area]}>
           {labels.taskAreas.find((item) => item.value === area)?.label}
         </Badge>
         {task.priority !== 'low' && (
