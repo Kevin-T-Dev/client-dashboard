@@ -24,9 +24,16 @@ function recognitionCtor(): RecognitionCtor | null {
 
 export type SpeechInputError = 'blocked' | 'failed'
 
+/** Stop this long after the last recognised word. Chrome's own end-of-speech detection is unreliable. */
+const SILENCE_MS = 1500
+/** Give up if nothing at all is said within this time. */
+const NO_SPEECH_MS = 6000
+/** Never listen longer than this in one go. */
+const MAX_MS = 20000
+
 /**
  * Speech-to-text in the browser. Chrome, Edge and Safari support it; Firefox doesn't, so
- * callers keep a text box. Recognition stops by itself after a pause in speech.
+ * callers keep a text box. The turn ends 1.5 s after the last word, or when stop() is called.
  */
 export function useSpeechInput() {
   const supported = recognitionCtor() !== null
@@ -45,9 +52,17 @@ export function useSpeechInput() {
       recRef.current = rec
       rec.lang = speechLang()
       rec.interimResults = true
-      rec.continuous = false
+      // Keep listening through short pauses; the silence timer above decides when the turn ends.
+      rec.continuous = true
       let finalText = ''
+      let latest = ''
       let failed: SpeechInputError | null = null
+      let silenceTimer: ReturnType<typeof setTimeout> | undefined
+      const stopAfter = (ms: number) => {
+        clearTimeout(silenceTimer)
+        silenceTimer = setTimeout(() => rec.stop(), ms)
+      }
+      const maxTimer = setTimeout(() => rec.stop(), MAX_MS)
 
       rec.onresult = (e) => {
         let live = ''
@@ -56,7 +71,10 @@ export function useSpeechInput() {
           if (result.isFinal) finalText += result[0].transcript
           else live += result[0].transcript
         }
-        setInterim(finalText + live)
+        latest = finalText + live
+        setInterim(latest)
+        // Every new word restarts the countdown, so a pause ends the turn.
+        stopAfter(SILENCE_MS)
       }
       rec.onerror = (e) => {
         // 'no-speech' and 'aborted' just mean nothing was said; treat them as an empty result.
@@ -64,16 +82,20 @@ export function useSpeechInput() {
         else if (e.error !== 'no-speech' && e.error !== 'aborted') failed = 'failed'
       }
       rec.onend = () => {
+        clearTimeout(silenceTimer)
+        clearTimeout(maxTimer)
         setListening(false)
         setInterim('')
         if (recRef.current === rec) recRef.current = null
         if (failed) reject(failed)
-        else resolve(finalText.trim())
+        // `latest` holds the final words plus any still-unconfirmed ones: stopping early keeps them.
+        else resolve(latest.trim())
       }
 
       setListening(true)
       try {
         rec.start()
+        stopAfter(NO_SPEECH_MS)
       } catch {
         setListening(false)
         reject('failed' satisfies SpeechInputError)

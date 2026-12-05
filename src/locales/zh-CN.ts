@@ -616,6 +616,16 @@ export const zh: typeof en = {
       noSpeech: '没听到声音。请确认选对了麦克风且没有静音，然后再试一次。',
       micFailed: '没听清楚，请再试一次，或改用文字输入。',
     },
+    cards: {
+      open: '在主页中打开',
+      tbc: '待确认',
+      attending: '上课',
+      cancelled: '已取消',
+      high: '高优先级',
+      due: '{{date}} 截止',
+      overdue: '{{date}} 起已逾期',
+      noDue: '无截止日期',
+    },
     mood: {
       idle: '准备就绪',
       listening: '正在聆听…',

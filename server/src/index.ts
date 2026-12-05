@@ -65,8 +65,9 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
   if (typeof request === 'string') return send(res, 400, { error: 'bad-request', message: request })
 
   try {
-    const text = await reply(request)
-    send(res, 200, { reply: text })
+    const answer = await reply(request)
+    if (!answer.reply) return send(res, 502, { error: 'ai-failed' })
+    send(res, 200, answer)
   } catch (err) {
     if (err instanceof GeminiBusyError) return send(res, 503, { error: 'busy' })
     console.error('Gemini request failed:', err)
