@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai'
+import { ACTION_RULES, ACTION_SCHEMA, cleanActions, type Action } from './actions.ts'
 import { env } from './env.ts'
 
 const ai = new GoogleGenAI({ apiKey: env.geminiKey })
@@ -19,7 +20,7 @@ export interface ChatRequest {
 
 const MAX_MESSAGES = 20
 const MAX_TEXT = 1000
-const MAX_CONTEXT = 8000
+const MAX_CONTEXT = 14000
 
 /** Checks the request body and returns a clean copy, or an error message. */
 export function parseChatRequest(body: unknown): ChatRequest | string {
@@ -55,8 +56,7 @@ function systemPrompt({ lang, now, context }: ChatRequest): string {
     '  and put their tags from the schedule (like "s1", "a2", "t3") in "items", in time order, at most 12.',
     '- Leave "items" empty when no specific item is relevant.',
     `- Reply in ${lang === 'zh' ? 'Simplified Chinese' : 'English'}, unless she writes in another language; then match her.`,
-    'You cannot change her data yet. If she asks you to add, move or delete something,',
-    'say kindly that this is coming soon and she can do it in the dashboard for now.',
+    ACTION_RULES,
     "If you don't know something about her schedule, say so; never invent sessions, names, times or tags.",
     `Current local time: ${now}.`,
     context ?? 'Her schedule was not provided.',
@@ -67,6 +67,8 @@ export interface ChatReply {
   reply: string
   /** Tags from the schedule context ("s1", "a2", "t3") for the app to show as cards. */
   items: string[]
+  /** Changes for the dashboard to apply, each with an Undo. */
+  actions: Action[]
 }
 
 const RESPONSE_SCHEMA = {
@@ -74,23 +76,24 @@ const RESPONSE_SCHEMA = {
   properties: {
     reply: { type: Type.STRING },
     items: { type: Type.ARRAY, items: { type: Type.STRING } },
+    actions: { type: Type.ARRAY, items: ACTION_SCHEMA },
   },
-  required: ['reply', 'items'],
+  required: ['reply', 'items', 'actions'],
 }
 
 /** Reads Gemini's JSON answer; falls back to plain text if it isn't valid JSON. */
 function parseReply(raw: string): ChatReply {
   try {
-    const data = JSON.parse(raw) as { reply?: unknown; items?: unknown }
+    const data = JSON.parse(raw) as { reply?: unknown; items?: unknown; actions?: unknown }
     const reply = typeof data.reply === 'string' ? data.reply.trim() : ''
     const items = Array.isArray(data.items)
       ? [...new Set(data.items.filter((i): i is string => typeof i === 'string' && /^[sat]\d{1,3}$/.test(i)))].slice(0, 12)
       : []
     // Valid JSON with an empty reply counts as a failed answer (the caller returns an error).
-    return { reply, items }
+    return { reply, items, actions: cleanActions(data.actions) }
   } catch {
     // Not JSON: use the text as is.
-    return { reply: raw.trim(), items: [] }
+    return { reply: raw.trim(), items: [], actions: [] }
   }
 }
 
@@ -107,7 +110,8 @@ async function generate(request: ChatRequest): Promise<ChatReply> {
     })),
     config: {
       systemInstruction: systemPrompt(request),
-      temperature: 0.6,
+      // Lower than chat usually needs: dates and times must come out exactly right.
+      temperature: 0.3,
       responseMimeType: 'application/json',
       responseSchema: RESPONSE_SCHEMA,
     },

@@ -1,6 +1,7 @@
 import { addDays, format, startOfDay } from 'date-fns'
 import { db } from '@/db/db'
 import { dayKey, fmtTime, todayKey } from '@/lib/dates'
+import { sessionsRemaining } from '@/lib/packages'
 import i18n from '@/lib/i18n'
 
 /** Points at one record in the local database, so the chat can show it as a card. */
@@ -87,6 +88,10 @@ export async function buildBrief(name?: string): Promise<Brief> {
 
 /** How far ahead the AI can see, so "what about next week?" has an answer. */
 const CONTEXT_DAYS = 14
+/** How far back, so "when did Mei last come?" has an answer. */
+const PAST_DAYS = 60
+/** Keeps the context small enough for the server: newest past items first. */
+const MAX_PAST_ITEMS = 60
 
 export interface ChatContext {
   /** Plain lines for the AI. Each item starts with a short tag like [s1] it can point back to. */
@@ -95,19 +100,27 @@ export interface ChatContext {
   refs: Record<string, ItemRef>
 }
 
+const STATUS_NOTE: Record<string, string> = {
+  tbc: '(to be confirmed)',
+  done: '(done)',
+  cancelled: '(cancelled)',
+}
+
 /**
- * The next two weeks as plain lines for the AI, so Kelly can ask "what's after lunch?" or
- * "am I free next Friday?". Titles, times, student names and places only: notes never leave the device.
+ * Kelly's schedule as plain lines for the AI: the next two weeks, the past two months, open tasks and
+ * beauty packages. Titles, times, student names, places and counts only: notes never leave the device.
  */
 export async function buildContext(): Promise<ChatContext> {
   const today = todayKey()
   const start = startOfDay(new Date())
   const lastDay = dayKey(addDays(start, CONTEXT_DAYS - 1))
-  const [sessions, appointments, tasks, students] = await Promise.all([
+  const firstPastDay = dayKey(addDays(start, -PAST_DAYS))
+  const [sessions, appointments, tasks, students, packages] = await Promise.all([
     db.sessions.toArray(),
     db.appointments.toArray(),
     db.tasks.toArray(),
     db.students.toArray(),
+    db.packages.toArray(),
   ])
   const studentName = new Map(students.map((s) => [s.id, s.name]))
   const refs: Record<string, ItemRef> = {}
@@ -118,57 +131,97 @@ export async function buildContext(): Promise<ChatContext> {
   }
 
   const items = [
-    ...sessions
-      .filter((s) => s.status !== 'cancelled')
-      .map((s) => ({
-        start: s.start,
-        ref: { kind: 'session', id: s.id } as ItemRef,
-        line: [
-          `${fmtTime(s.start)}-${fmtTime(s.end)} yoga: ${s.title}`,
-          s.studentId && studentName.get(s.studentId) ? `with ${studentName.get(s.studentId)}` : '',
-          s.role === 'attending' ? '(attending as a student)' : '',
-          s.status === 'tbc' ? '(to be confirmed)' : '',
-          s.location ? `at ${s.location}` : '',
-        ],
-      })),
-    ...appointments
-      .filter((a) => a.status !== 'cancelled')
-      .map((a) => ({
-        start: a.start,
-        ref: { kind: 'appointment', id: a.id } as ItemRef,
-        line: [
-          `${fmtTime(a.start)}-${fmtTime(a.end)} appointment: ${a.title} at ${a.provider}`,
-          a.status === 'tbc' ? '(to be confirmed)' : '',
-        ],
-      })),
+    ...sessions.map((s) => ({
+      start: s.start,
+      status: s.status,
+      ref: { kind: 'session', id: s.id } as ItemRef,
+      text: [
+        `${fmtTime(s.start)}-${fmtTime(s.end)} yoga: ${s.title}`,
+        s.studentId && studentName.get(s.studentId) ? `with ${studentName.get(s.studentId)}` : '',
+        s.role === 'attending' ? '(attending as a student)' : '',
+        STATUS_NOTE[s.status] ?? '',
+        s.location ? `at ${s.location}` : '',
+      ],
+    })),
+    ...appointments.map((a) => ({
+      start: a.start,
+      status: a.status,
+      ref: { kind: 'appointment', id: a.id } as ItemRef,
+      text: [
+        `${fmtTime(a.start)}-${fmtTime(a.end)} appointment: ${a.title} at ${a.provider}`,
+        STATUS_NOTE[a.status] ?? '',
+      ],
+    })),
   ]
-    .filter((i) => dayKey(i.start) >= today && dayKey(i.start) <= lastDay)
-    .sort((x, y) => x.start.localeCompare(y.start))
 
-  // One heading per day, in English so the model reads dates reliably; it replies in Kelly's language.
-  const lines: string[] = [`Schedule for the next ${CONTEXT_DAYS} days (days not listed are free):`]
-  let current = ''
-  for (const item of items) {
-    const key = dayKey(item.start)
-    if (key !== current) {
-      current = key
-      const label = format(new Date(item.start), 'EEEE d MMMM')
-      lines.push(key === today ? `${label} (today):` : `${label}:`)
+  /** One heading per day, in English so the model reads dates reliably; it replies in Chinese. */
+  const writeDays = (list: typeof items) => {
+    let current = ''
+    for (const item of list) {
+      const key = dayKey(item.start)
+      if (key !== current) {
+        current = key
+        const label = `${format(new Date(item.start), 'EEEE d MMMM')} (${key})`
+        lines.push(key === today ? `${label}, today:` : `${label}:`)
+      }
+      const prefix = item.ref.kind === 'session' ? 's' : 'a'
+      lines.push(`- ${tag(prefix, item.ref)} ${item.text.filter(Boolean).join(' ')}`)
     }
-    const prefix = item.ref.kind === 'session' ? 's' : 'a'
-    lines.push(`- ${tag(prefix, item.ref)} ${item.line.filter(Boolean).join(' ')}`)
   }
-  if (items.length === 0) lines.push('- nothing booked')
+
+  const lines: string[] = [
+    `Today is ${today} (${format(start, 'EEEE')}).`,
+    `Students: ${students.map((s) => s.name).join(', ') || 'none yet'}.`,
+    `Schedule for the next ${CONTEXT_DAYS} days (days not listed are free; cancelled items are left out):`,
+  ]
+  const upcoming = items
+    .filter((i) => i.status !== 'cancelled' && dayKey(i.start) >= today && dayKey(i.start) <= lastDay)
+    .sort((x, y) => x.start.localeCompare(y.start))
+  writeDays(upcoming)
+  if (upcoming.length === 0) lines.push('- nothing booked')
+
+  const past = items
+    .filter((i) => dayKey(i.start) < today && dayKey(i.start) >= firstPastDay)
+    .sort((x, y) => y.start.localeCompare(x.start))
+    .slice(0, MAX_PAST_ITEMS)
+    .reverse()
+  lines.push(`Past ${PAST_DAYS} days (oldest first${past.length === MAX_PAST_ITEMS ? `, latest ${MAX_PAST_ITEMS} only` : ''}):`)
+  writeDays(past)
+  if (past.length === 0) lines.push('- nothing')
 
   const openTasks = tasks
     .filter((task) => task.column !== 'done' && task.dueDate && task.dueDate <= lastDay)
     .sort((x, y) => x.dueDate!.localeCompare(y.dueDate!))
+  const taskLine = (task: (typeof tasks)[number], when?: string) =>
+    `- ${tag('t', { kind: 'task', id: task.id })} ${task.title} (${[
+      when,
+      `${task.priority} priority`,
+      task.column === 'doing' ? 'in progress' : '',
+    ]
+      .filter(Boolean)
+      .join(', ')})`
   lines.push('Open tasks with due dates:')
   for (const task of openTasks) {
-    const when = task.dueDate! < today ? `overdue since ${task.dueDate}` : `due ${task.dueDate}`
-    lines.push(`- ${tag('t', { kind: 'task', id: task.id })} ${task.title} (${when}, ${task.priority} priority)`)
+    lines.push(taskLine(task, task.dueDate! < today ? `overdue since ${task.dueDate}` : `due ${task.dueDate}`))
   }
   if (openTasks.length === 0) lines.push('- none')
+
+  // Open tasks without a due date, so "mark the mats task done" can find them too.
+  const undated = tasks.filter((task) => task.column !== 'done' && !task.dueDate).slice(0, 30)
+  if (undated.length) {
+    lines.push('Open tasks without a due date:')
+    for (const task of undated) lines.push(taskLine(task))
+  }
+
+  // Read-only: the AI can answer "how many facials do I have left?" but can't change packages.
+  if (packages.length) {
+    lines.push('Beauty packages (read-only):')
+    for (const p of packages) {
+      const left = p.sessionsTotal !== undefined ? `${sessionsRemaining(p)} of ${p.sessionsTotal} sessions left` : ''
+      const expiry = p.expiresAt ? (p.expiresAt < today ? `expired ${p.expiresAt}` : `expires ${p.expiresAt}`) : ''
+      lines.push(`- ${p.name} at ${p.provider} (${[p.category, left, expiry].filter(Boolean).join(', ')})`)
+    }
+  }
 
   return { text: lines.join('\n'), refs }
 }

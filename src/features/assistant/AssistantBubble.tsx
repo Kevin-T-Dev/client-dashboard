@@ -1,20 +1,20 @@
 import {
-  Maximize2,
+  CircleAlert,
+  CircleCheck,
   Mic,
   MicOff,
-  Minimize2,
-  PhoneOff,
   Play,
   SendHorizontal,
+  Trash2,
+  Undo2,
   Square,
-  Video,
-  VideoOff,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useUserName } from '@/auth/AuthProvider'
 import { cn } from '@/lib/cn'
+import { runActions, type ActionResult } from './actions'
 import { ChatError, chatAvailable, sendChat, wakeServer, type ChatMessage } from './api'
 import { Avatar, type Mood } from './Avatar'
 import { briefPending, buildBrief, buildContext, markBriefHeard, type ItemRef } from './brief'
@@ -22,7 +22,7 @@ import { ScheduleCards } from './ScheduleCards'
 import { canSpeak, speak, stopSpeaking } from './speech'
 import { useSpeechInput, type SpeechInputError } from './useSpeechInput'
 
-type View = 'closed' | 'panel' | 'call'
+type View = 'closed' | 'panel'
 
 interface ThreadItem extends ChatMessage {
   id: number
@@ -30,49 +30,22 @@ interface ThreadItem extends ChatMessage {
   error?: boolean
   /** Sessions, appointments or tasks to show as cards under the message. */
   cards?: ItemRef[]
-}
-
-/** Front camera preview for the call view. Shown on this device only; nothing is recorded or sent. */
-function CameraTile({ on }: { on: boolean }) {
-  const { t } = useTranslation()
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const [error, setError] = useState(false)
-
-  useEffect(() => {
-    if (!on) return
-    let stream: MediaStream | null = null
-    let cancelled = false
-    setError(false)
-    navigator.mediaDevices
-      ?.getUserMedia({ video: { facingMode: 'user' }, audio: false })
-      .then((s) => {
-        if (cancelled) return s.getTracks().forEach((track) => track.stop())
-        stream = s
-        if (videoRef.current) videoRef.current.srcObject = s
-      })
-      .catch(() => setError(true))
-    return () => {
-      cancelled = true
-      stream?.getTracks().forEach((track) => track.stop())
-    }
-  }, [on])
-
-  if (!on || error) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-sm text-stone-400">
-        <VideoOff size={28} />
-        {error ? t('assistant.cameraBlocked') : t('assistant.cameraOff')}
-      </div>
-    )
-  }
-  return <video ref={videoRef} autoPlay playsInline muted className="h-full w-full -scale-x-100 object-cover" />
+  /** Changes made for this reply. Their undo functions live in `undoers`, keyed `${id}:${index}`. */
+  changes?: {
+    summary: string
+    ok: boolean
+    undone?: boolean
+    undoing?: boolean
+    /** A delete waiting for Kelly to tap 删除 or 保留. */
+    pending?: boolean
+    kept?: boolean
+  }[]
 }
 
 let nextId = 1
 
 /**
- * Floating assistant: a bubble on every page that opens a chat panel, or a full-screen
- * video-call view. It reads today's brief aloud and answers by voice through the assistant server.
+ * Floating assistant: a bubble on every page that opens a chat panel. It reads today's brief aloud and answers by voice through the assistant server.
  */
 export function AssistantBubble() {
   const { t } = useTranslation()
@@ -84,9 +57,10 @@ export function AssistantBubble() {
   const [thread, setThread] = useState<ThreadItem[]>([])
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(briefPending)
-  const [camera, setCamera] = useState(true)
   const listRef = useRef<HTMLDivElement>(null)
   const askingRef = useRef(false)
+  const undoers = useRef(new Map<string, () => Promise<void>>())
+  const confirmers = useRef(new Map<string, () => Promise<ActionResult>>())
   const chat = chatAvailable()
 
   const push = useCallback((item: Omit<ThreadItem, 'id'>) => {
@@ -126,15 +100,49 @@ export function AssistantBubble() {
       askingRef.current = true
       stopSpeaking()
       setDraft('')
-      const history = [...thread.filter((m) => !m.error), { role: 'user' as const, text: question }]
+      // Past replies carry a note of the changes made (or undone), so a follow-up never repeats them.
+      const history = [
+        ...thread
+          .filter((m) => !m.error)
+          .map((m) => ({
+            role: m.role,
+            text: m.changes?.length
+              ? `${m.text}\n${m.changes.map((c) => `[${!c.ok ? 'failed' : c.pending ? 'waiting for Kelly to confirm' : c.kept ? 'Kelly chose to keep it' : c.undone ? 'undone by Kelly' : 'done'}] ${c.summary}`).join('\n')}`
+              : m.text,
+          })),
+        { role: 'user' as const, text: question },
+      ]
       push({ role: 'user', text: question })
       setMood('thinking')
       try {
+        const context = await buildContext()
         const answer = await sendChat(
           history.map(({ role, text: body }) => ({ role, text: body })),
-          await buildContext(),
+          context,
         )
-        push({ role: 'assistant', text: answer.reply, cards: answer.cards })
+        // Apply the changes straight away; each one gets an Undo in the chat.
+        const results = await runActions(answer.actions, context.refs)
+        const id = nextId++
+        results.forEach((r, i) => {
+          if (r.undo) undoers.current.set(`${id}:${i}`, r.undo)
+          if (r.confirm) confirmers.current.set(`${id}:${i}`, r.confirm)
+        })
+        const changed = results.flatMap((r) => (r.item ? [r.item] : []))
+        const cards = [...changed, ...answer.cards].filter(
+          (ref, i, all) => all.findIndex((x) => x.kind === ref.kind && x.id === ref.id) === i,
+        )
+        setThread((items) => [
+          ...items,
+          {
+            id,
+            role: 'assistant',
+            text: answer.reply,
+            cards,
+            changes: results.length
+              ? results.map(({ summary, ok, confirm }) => ({ summary, ok, pending: !!confirm }))
+              : undefined,
+          },
+        ])
         await say(answer.reply)
       } catch (err) {
         const code = err instanceof ChatError ? err.code : 'failed'
@@ -146,6 +154,62 @@ export function AssistantBubble() {
     },
     [thread, push, say, t],
   )
+
+  const markChange = useCallback(
+    (messageId: number, index: number, patch: Partial<NonNullable<ThreadItem['changes']>[number]>) =>
+      setThread((items) =>
+        items.map((m) =>
+          m.id === messageId && m.changes
+            ? { ...m, changes: m.changes.map((c, i) => (i === index ? { ...c, ...patch } : c)) }
+            : m,
+        ),
+      ),
+    [],
+  )
+
+  /** Kelly tapped 删除 on a proposed delete: delete now, then offer Undo like any other change. */
+  const confirmDelete = useCallback(
+    async (messageId: number, index: number) => {
+      const key = `${messageId}:${index}`
+      const fn = confirmers.current.get(key)
+      if (!fn) return
+      confirmers.current.delete(key)
+      markChange(messageId, index, { undoing: true })
+      try {
+        const result = await fn()
+        if (result.undo) undoers.current.set(key, result.undo)
+        markChange(messageId, index, { summary: result.summary, ok: result.ok, pending: false, undoing: false })
+      } catch (err) {
+        console.error('Delete failed', err)
+        markChange(messageId, index, { summary: t('assistant.actions.failed'), ok: false, pending: false, undoing: false })
+      }
+    },
+    [markChange, t],
+  )
+
+  const keep = useCallback(
+    (messageId: number, index: number) => {
+      confirmers.current.delete(`${messageId}:${index}`)
+      markChange(messageId, index, { pending: false, kept: true })
+    },
+    [markChange],
+  )
+
+  const undo = useCallback(async (messageId: number, index: number) => {
+    const key = `${messageId}:${index}`
+    const fn = undoers.current.get(key)
+    if (!fn) return
+    const mark = (patch: { undone?: boolean; undoing?: boolean }) => markChange(messageId, index, patch)
+    mark({ undoing: true })
+    try {
+      await fn()
+      undoers.current.delete(key)
+      mark({ undone: true, undoing: false })
+    } catch (err) {
+      console.error('Undo failed', err)
+      mark({ undoing: false })
+    }
+  }, [markChange])
 
   const toggleMic = useCallback(async () => {
     if (speech.listening) return speech.stop()
@@ -204,79 +268,10 @@ export function AssistantBubble() {
   const status = t(`assistant.mood.${mood}`)
   const busy = mood !== 'idle'
   const initial = (name.trim()[0] ?? 'K').toUpperCase()
-  const lastReply = [...thread].reverse().find((m) => m.role === 'assistant')?.text
   const micLabel = speech.listening ? t('assistant.micStop') : t('assistant.mic')
 
   const iconButton =
     'flex size-8 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900'
-  const roundButton = 'flex size-14 items-center justify-center rounded-full bg-white/15 backdrop-blur hover:bg-white/25'
-
-  if (view === 'call') {
-    return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('assistant.title')}
-        className="fixed inset-0 z-50 grid grid-rows-2 bg-stone-950 text-white"
-      >
-        <div className="relative flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-brand-100 to-brand-200 px-6 pt-[env(safe-area-inset-top)]">
-          <Avatar mood={mood} initial={initial} className="size-40 sm:size-52" />
-          <p className="line-clamp-4 min-h-10 max-w-md text-center text-sm font-medium text-brand-900" aria-live="polite">
-            {speech.interim || (mood === 'thinking' || mood === 'listening' ? status : lastReply ?? status)}
-          </p>
-          <button
-            type="button"
-            onClick={() => setView('panel')}
-            aria-label={t('assistant.minimize')}
-            title={t('assistant.minimize')}
-            className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 flex size-10 items-center justify-center rounded-full bg-white/70 text-stone-700 hover:bg-white"
-          >
-            <Minimize2 size={18} />
-          </button>
-        </div>
-        <div className="relative overflow-hidden">
-          <CameraTile on={camera} />
-          <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-            {chat && speech.supported && (
-              <button
-                type="button"
-                onClick={() => void toggleMic()}
-                aria-label={micLabel}
-                aria-pressed={speech.listening}
-                className={cn(roundButton, speech.listening && 'bg-emerald-500 hover:bg-emerald-600')}
-              >
-                {speech.listening ? <MicOff size={20} /> : <Mic size={20} />}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => (busy ? stop() : void playBrief())}
-              aria-label={busy ? t('assistant.stop') : t('assistant.playBrief')}
-              className={roundButton}
-            >
-              {busy ? <Square size={20} /> : <Play size={20} />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCamera((c) => !c)}
-              aria-label={camera ? t('assistant.cameraOffAction') : t('assistant.cameraOnAction')}
-              className={roundButton}
-            >
-              {camera ? <Video size={20} /> : <VideoOff size={20} />}
-            </button>
-            <button
-              type="button"
-              onClick={close}
-              aria-label={t('assistant.end')}
-              className="flex size-14 items-center justify-center rounded-full bg-red-600 hover:bg-red-700"
-            >
-              <PhoneOff size={20} />
-            </button>
-          </div>
-        </div>
-      </div>
-    )
-  }
 
   if (view === 'panel') {
     return (
@@ -302,15 +297,6 @@ export function AssistantBubble() {
           >
             {busy ? <Square size={15} /> : <Play size={15} />}
           </button>
-          <button
-            type="button"
-            onClick={() => setView('call')}
-            aria-label={t('assistant.expand')}
-            title={t('assistant.expand')}
-            className={iconButton}
-          >
-            <Maximize2 size={15} />
-          </button>
           <button type="button" onClick={close} aria-label={t('common.close')} title={t('common.close')} className={iconButton}>
             <X size={16} />
           </button>
@@ -334,6 +320,71 @@ export function AssistantBubble() {
               >
                 {m.text}
               </div>
+              {m.changes && (
+                <ul className="space-y-1.5">
+                  {m.changes.map((c, i) => (
+                    <li
+                      key={i}
+                      className={cn(
+                        'flex flex-wrap items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[13px]',
+                        c.pending
+                          ? 'border-red-200 bg-red-50 text-red-800'
+                          : !c.ok
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : c.undone || c.kept
+                              ? 'border-stone-200 bg-stone-50 text-stone-400'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-800',
+                      )}
+                    >
+                      {c.pending ? (
+                        <Trash2 size={15} className="shrink-0" aria-hidden />
+                      ) : c.ok ? (
+                        <CircleCheck size={15} className="shrink-0" aria-hidden />
+                      ) : (
+                        <CircleAlert size={15} className="shrink-0" aria-hidden />
+                      )}
+                      <span className={cn('min-w-0 flex-1', (c.undone || c.kept) && 'line-through')}>{c.summary}</span>
+                      {c.pending ? (
+                        <span className="flex shrink-0 gap-1">
+                          <button
+                            type="button"
+                            disabled={c.undoing}
+                            onClick={() => void confirmDelete(m.id, i)}
+                            className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                          >
+                            {t('assistant.actions.delete')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={c.undoing}
+                            onClick={() => keep(m.id, i)}
+                            className="rounded-lg px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                          >
+                            {t('assistant.actions.keep')}
+                          </button>
+                        </span>
+                      ) : c.kept ? (
+                        <span className="shrink-0 text-xs">{t('assistant.actions.kept')}</span>
+                      ) : (
+                        c.ok &&
+                        (c.undone ? (
+                          <span className="shrink-0 text-xs">{t('assistant.actions.undone')}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={c.undoing}
+                            onClick={() => void undo(m.id, i)}
+                            className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            <Undo2 size={13} aria-hidden />
+                            {t('assistant.actions.undo')}
+                          </button>
+                        ))
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
               {m.cards && m.cards.length > 0 && <ScheduleCards items={m.cards} />}
             </div>
           ))}

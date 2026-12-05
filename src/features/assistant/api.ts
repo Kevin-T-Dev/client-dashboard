@@ -1,4 +1,5 @@
 import { getSupabase, isSupabaseConfigured } from '@/lib/supabase'
+import type { AssistantAction } from './actions'
 import type { ChatContext, ItemRef } from './brief'
 
 export interface ChatMessage {
@@ -51,6 +52,8 @@ export interface ChatAnswer {
   reply: string
   /** Schedule items the reply talks about, shown as cards under it. */
   cards: ItemRef[]
+  /** Changes the AI asked the dashboard to make. */
+  actions: AssistantAction[]
 }
 
 /** Sends the conversation to the server and returns the assistant's reply and its cards. */
@@ -75,9 +78,9 @@ export async function sendChat(messages: ChatMessage[], context: ChatContext): P
     throw new ChatError('offline')
   }
   if (!res.ok) throw new ChatError(STATUS_CODES[res.status] ?? 'failed')
-  const body = (await res.json()) as { reply?: string; items?: string[] }
+  const body = (await res.json()) as { reply?: string; items?: string[]; actions?: AssistantAction[] }
   if (!body.reply) throw new ChatError('failed')
   // Tags the AI made up, or that point outside this context, are dropped.
   const cards = (body.items ?? []).map((tag) => context.refs[tag]).filter((ref): ref is ItemRef => !!ref)
-  return { reply: body.reply, cards }
+  return { reply: body.reply, cards, actions: Array.isArray(body.actions) ? body.actions : [] }
 }
