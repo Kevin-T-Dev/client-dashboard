@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { NavLink, Outlet, useLocation } from 'react-router'
 import { useAuth, useUserName } from '@/auth/AuthProvider'
 import { resetAndReseed } from '@/db/seed'
+import { AssistantBubble } from '@/features/assistant/AssistantBubble'
 import { cn } from '@/lib/cn'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { notify } from '../ui/Toaster'
@@ -246,6 +247,8 @@ export function AppShell() {
       </div>
 
       <TabBar />
+
+      <AssistantBubble />
 
       <ConfirmDialog
         open={resetOpen}
