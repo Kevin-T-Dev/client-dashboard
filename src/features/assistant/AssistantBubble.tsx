@@ -4,6 +4,7 @@ import {
   Mic,
   MicOff,
   Play,
+  RotateCcw,
   SendHorizontal,
   Trash2,
   Undo2,
@@ -15,8 +16,8 @@ import { useTranslation } from 'react-i18next'
 import { useUserName } from '@/auth/AuthProvider'
 import { cn } from '@/lib/cn'
 import { runActions, type ActionResult } from './actions'
-import { ChatError, chatAvailable, sendChat, wakeServer, type ChatMessage } from './api'
-import { Avatar, type Mood } from './Avatar'
+import { ChatError, chatAvailable, sendChat, type ChatMessage } from './api'
+import { Avatar, type Mood, type Reaction } from './Avatar'
 import { briefPending, buildBrief, buildContext, markBriefHeard, type ItemRef } from './brief'
 import { ScheduleCards } from './ScheduleCards'
 import { canSpeak, speak, stopSpeaking } from './speech'
@@ -28,6 +29,8 @@ interface ThreadItem extends ChatMessage {
   id: number
   /** Error notices are shown in the thread but never sent back to the AI. */
   error?: boolean
+  /** On a failed chat: the question to send again when Kelly taps 重试. */
+  retryText?: string
   /** Sessions, appointments or tasks to show as cards under the message. */
   cards?: ItemRef[]
   /** Changes made for this reply. Their undo functions live in `undoers`, keyed `${id}:${index}`. */
@@ -44,6 +47,25 @@ interface ThreadItem extends ChatMessage {
 
 let nextId = 1
 
+/** Removes a failed error notice and the question just before it, so a retry doesn't show it twice. */
+const TIP_KEY = 'assistant.tipShown'
+
+/** The greeting bubble beside the button shows once per browser session. */
+function tipShown(): boolean {
+  try {
+    return sessionStorage.getItem(TIP_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function dropFailed(items: ThreadItem[], errorId: number): ThreadItem[] {
+  const i = items.findIndex((m) => m.id === errorId)
+  if (i < 0) return items
+  const start = i > 0 && items[i - 1].role === 'user' ? i - 1 : i
+  return [...items.slice(0, start), ...items.slice(i + 1)]
+}
+
 /**
  * Floating assistant: a bubble on every page that opens a chat panel. It reads today's brief aloud and answers by voice through the assistant server.
  */
@@ -54,9 +76,19 @@ export function AssistantBubble() {
   const { stop: stopListening } = speech
   const [view, setView] = useState<View>('closed')
   const [mood, setMood] = useState<Mood>('idle')
+  // A short expression after something happens: happy after a change, sorry after an error,
+  // asking while a delete waits for her tap or when the AI asks her a question.
+  const [reaction, setReaction] = useState<Reaction | null>(null)
+  const reactionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const react = useCallback((next: Reaction | null, ms = 3500) => {
+    clearTimeout(reactionTimer.current)
+    setReaction(next)
+    if (next && ms > 0) reactionTimer.current = setTimeout(() => setReaction(null), ms)
+  }, [])
   const [thread, setThread] = useState<ThreadItem[]>([])
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(briefPending)
+  const [showTip, setShowTip] = useState(() => !tipShown())
   const listRef = useRef<HTMLDivElement>(null)
   const askingRef = useRef(false)
   const undoers = useRef(new Map<string, () => Promise<void>>())
@@ -67,10 +99,18 @@ export function AssistantBubble() {
     setThread((items) => [...items, { ...item, id: nextId++ }])
   }, [])
 
-  const say = useCallback(async (text: string) => {
-    if (!canSpeak()) return setMood('idle')
-    await speak(text, { onStart: () => setMood('speaking'), onEnd: () => setMood('idle') })
-  }, [])
+  /** Reads text aloud; `after` is the expression to show once she has finished talking. */
+  const say = useCallback(
+    async (text: string, after: Reaction | null = null, afterMs?: number) => {
+      const done = () => {
+        setMood('idle')
+        if (after) react(after, afterMs)
+      }
+      if (!canSpeak()) return done()
+      await speak(text, { onStart: () => setMood('speaking'), onEnd: done })
+    },
+    [react],
+  )
 
   const stop = useCallback(() => {
     stopSpeaking()
@@ -93,16 +133,19 @@ export function AssistantBubble() {
   }, [name, say])
 
   const ask = useCallback(
-    async (text: string) => {
+    async (text: string, retryOf?: number) => {
       const question = text.trim()
       // One question at a time: a second Enter or tap while waiting would send it twice.
       if (!question || askingRef.current) return
       askingRef.current = true
       stopSpeaking()
       setDraft('')
+      react(null)
+      const base = retryOf ? dropFailed(thread, retryOf) : thread
+      if (retryOf) setThread((items) => dropFailed(items, retryOf))
       // Past replies carry a note of the changes made (or undone), so a follow-up never repeats them.
       const history = [
-        ...thread
+        ...base
           .filter((m) => !m.error)
           .map((m) => ({
             role: m.role,
@@ -143,16 +186,34 @@ export function AssistantBubble() {
               : undefined,
           },
         ])
-        await say(answer.reply)
+        // Pick the expression for after the reply: asking while a delete waits for her tap (until she
+        // answers) or when the AI asked her a question, happy after a change, sorry if changes failed.
+        const pending = results.some((r) => r.confirm)
+        const applied = results.some((r) => r.ok && !r.confirm)
+        const failed = results.length > 0 && results.every((r) => !r.ok)
+        const asksBack = !results.length && /[?？]\s*$/.test(answer.reply)
+        if (pending) await say(answer.reply, 'asking', 0)
+        else if (applied) await say(answer.reply, 'happy')
+        else if (failed) await say(answer.reply, 'sorry')
+        else if (asksBack) await say(answer.reply, 'asking', 5000)
+        else await say(answer.reply)
       } catch (err) {
         const code = err instanceof ChatError ? err.code : 'failed'
-        push({ role: 'assistant', text: t(`assistant.errors.${code}`), error: true })
+        // Signed-out and not-approved won't fix themselves, so only offer 重试 for the others.
+        const retryable = code !== 'signed-out' && code !== 'not-approved'
+        push({
+          role: 'assistant',
+          text: t(`assistant.errors.${code}`),
+          error: true,
+          retryText: retryable ? question : undefined,
+        })
         setMood('idle')
+        react('error')
       } finally {
         askingRef.current = false
       }
     },
-    [thread, push, say, t],
+    [thread, push, say, react, t],
   )
 
   const markChange = useCallback(
@@ -179,20 +240,23 @@ export function AssistantBubble() {
         const result = await fn()
         if (result.undo) undoers.current.set(key, result.undo)
         markChange(messageId, index, { summary: result.summary, ok: result.ok, pending: false, undoing: false })
+        react(result.ok ? 'happy' : 'sorry')
       } catch (err) {
         console.error('Delete failed', err)
         markChange(messageId, index, { summary: t('assistant.actions.failed'), ok: false, pending: false, undoing: false })
+        react('sorry')
       }
     },
-    [markChange, t],
+    [markChange, react, t],
   )
 
   const keep = useCallback(
     (messageId: number, index: number) => {
       confirmers.current.delete(`${messageId}:${index}`)
       markChange(messageId, index, { pending: false, kept: true })
+      react(null)
     },
-    [markChange],
+    [markChange, react],
   )
 
   const undo = useCallback(async (messageId: number, index: number) => {
@@ -222,13 +286,15 @@ export function AssistantBubble() {
         // Nothing came through: say so, so a muted or wrong microphone is easy to spot.
         push({ role: 'assistant', text: t('assistant.errors.noSpeech'), error: true })
         setMood('idle')
+        react('error')
       }
     } catch (err) {
       const code = (err as SpeechInputError) === 'blocked' ? 'micBlocked' : 'micFailed'
       push({ role: 'assistant', text: t(`assistant.errors.${code}`), error: true })
       setMood('idle')
+      react('error')
     }
-  }, [speech, ask, push, t])
+  }, [speech, ask, push, react, t])
 
   const close = useCallback(() => {
     stop()
@@ -237,6 +303,7 @@ export function AssistantBubble() {
 
   // Opening is a tap, which is what lets the browser play sound. Play the brief once a day.
   const open = () => {
+    setShowTip(false)
     setView('panel')
     if (pending) void playBrief()
   }
@@ -246,10 +313,17 @@ export function AssistantBubble() {
     void ask(draft)
   }
 
-  // Wake the server when the dashboard opens, so the first question doesn't wait a minute.
+  // Show the greeting bubble for a few seconds, then remember it for this session.
   useEffect(() => {
-    if (chat) wakeServer()
-  }, [chat])
+    if (!showTip) return
+    try {
+      sessionStorage.setItem(TIP_KEY, '1')
+    } catch {
+      // Storage unavailable: the bubble may show again next load, which is harmless.
+    }
+    const id = setTimeout(() => setShowTip(false), 8000)
+    return () => clearTimeout(id)
+  }, [showTip])
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
@@ -263,7 +337,13 @@ export function AssistantBubble() {
   }, [view, close])
 
   // Stop talking if the shell unmounts (sign-out).
-  useEffect(() => stopSpeaking, [])
+  useEffect(
+    () => () => {
+      stopSpeaking()
+      clearTimeout(reactionTimer.current)
+    },
+    [],
+  )
 
   const status = t(`assistant.mood.${mood}`)
   const busy = mood !== 'idle'
@@ -280,26 +360,34 @@ export function AssistantBubble() {
         aria-label={t('assistant.title')}
         className="animate-fade-in fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 flex max-h-[calc(100dvh-7rem)] flex-col overflow-hidden rounded-2xl border border-brand-100 bg-white shadow-xl shadow-brand-200/50 md:inset-x-auto md:right-6 md:bottom-6 md:max-h-[min(44rem,calc(100dvh-3rem))] md:w-[26rem]"
       >
-        <div className="flex items-center gap-3 border-b border-brand-50 px-3 py-2.5">
-          <Avatar mood={mood} initial={initial} className="size-12 shrink-0" />
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-sm font-semibold text-stone-900">{t('assistant.title')}</div>
-            <div className="truncate text-xs text-stone-500" aria-live="polite">
+        {/* The avatar is the star: big, centred on a soft pink band, with her status underneath. */}
+        <div className="relative flex shrink-0 flex-col items-center gap-1.5 border-b border-brand-100 bg-gradient-to-b from-brand-100 via-brand-50 to-white px-3 pt-4 pb-3">
+          <Avatar
+            mood={mood}
+            reaction={reaction}
+            initial={initial}
+            className="size-28 shadow-lg ring-4 ring-white shadow-brand-300/50 md:size-32"
+          />
+          <div className="text-center leading-tight">
+            <div className="text-sm font-semibold text-stone-900">{t('assistant.title')}</div>
+            <div className="text-xs text-stone-500" aria-live="polite">
               {status}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => (busy ? stop() : void playBrief())}
-            aria-label={busy ? t('assistant.stop') : t('assistant.playBrief')}
-            title={busy ? t('assistant.stop') : t('assistant.playBrief')}
-            className={iconButton}
-          >
-            {busy ? <Square size={15} /> : <Play size={15} />}
-          </button>
-          <button type="button" onClick={close} aria-label={t('common.close')} title={t('common.close')} className={iconButton}>
-            <X size={16} />
-          </button>
+          <div className="absolute top-2 right-2 flex gap-1">
+            <button
+              type="button"
+              onClick={() => (busy ? stop() : void playBrief())}
+              aria-label={busy ? t('assistant.stop') : t('assistant.playBrief')}
+              title={busy ? t('assistant.stop') : t('assistant.playBrief')}
+              className={iconButton}
+            >
+              {busy ? <Square size={15} /> : <Play size={15} />}
+            </button>
+            <button type="button" onClick={close} aria-label={t('common.close')} title={t('common.close')} className={iconButton}>
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         <div ref={listRef} className="min-h-32 flex-1 space-y-2 overflow-y-auto px-3 py-3 text-sm">
@@ -319,6 +407,17 @@ export function AssistantBubble() {
                 )}
               >
                 {m.text}
+                {m.retryText && (
+                  <button
+                    type="button"
+                    disabled={mood === 'thinking'}
+                    onClick={() => void ask(m.retryText!, m.id)}
+                    className="mt-1.5 flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-200 disabled:opacity-50"
+                  >
+                    <RotateCcw size={12} aria-hidden />
+                    {t('assistant.retry')}
+                  </button>
+                )}
               </div>
               {m.changes && (
                 <ul className="space-y-1.5">
@@ -444,17 +543,30 @@ export function AssistantBubble() {
   }
 
   return (
-    <button
-      type="button"
-      onClick={open}
-      aria-label={pending ? t('assistant.openWithBrief') : t('assistant.open')}
-      title={t('assistant.title')}
-      className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 rounded-full shadow-lg shadow-brand-300/60 ring-2 ring-white transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 md:right-6 md:bottom-6"
-    >
-      <Avatar mood="idle" initial={initial} className="size-14" />
-      {pending && (
-        <span aria-hidden className="absolute top-0 right-0 size-3.5 rounded-full bg-red-500 ring-2 ring-white" />
+    <div className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 flex items-end gap-2 md:right-6 md:bottom-6">
+      {showTip && (
+        <button
+          type="button"
+          onClick={open}
+          className="animate-fade-in relative mb-6 max-w-44 rounded-2xl rounded-br-sm bg-white px-3 py-2 text-left text-[13px] leading-snug text-stone-700 shadow-lg ring-1 shadow-brand-200/60 ring-brand-100"
+        >
+          {pending ? t('assistant.tipBrief') : t('assistant.tip')}
+        </button>
       )}
-    </button>
+      <button
+        type="button"
+        onClick={open}
+        aria-label={pending ? t('assistant.openWithBrief') : t('assistant.open')}
+        title={t('assistant.title')}
+        className="animate-avatar-bob relative rounded-full shadow-xl ring-4 ring-white shadow-brand-400/50 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500"
+      >
+        {/* Soft pink glow behind her so she stands out on any page. */}
+        <span aria-hidden className="absolute -inset-2 -z-10 rounded-full bg-brand-300/40 blur-md" />
+        <Avatar mood="idle" initial={initial} className="size-20 md:size-24" />
+        {pending && (
+          <span aria-hidden className="absolute top-1 right-1 size-4 rounded-full bg-red-500 ring-2 ring-white" />
+        )}
+      </button>
+    </div>
   )
 }

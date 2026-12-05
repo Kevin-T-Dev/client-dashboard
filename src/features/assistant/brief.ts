@@ -86,8 +86,8 @@ export async function buildBrief(name?: string): Promise<Brief> {
   return { lines, text: lines.join(' '), cards }
 }
 
-/** How far ahead the AI can see, so "what about next week?" has an answer. */
-const CONTEXT_DAYS = 14
+/** How far ahead the AI can see, so "plan my 25 Dec" or "am I free next month?" has an answer. */
+const CONTEXT_DAYS = 60
 /** How far back, so "when did Mei last come?" has an answer. */
 const PAST_DAYS = 60
 /** Keeps the context small enough for the server: newest past items first. */

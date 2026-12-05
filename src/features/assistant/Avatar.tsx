@@ -1,123 +1,122 @@
 import { useEffect, useState } from 'react'
 import { cn } from '@/lib/cn'
 
+/** What the assistant is doing right now. */
 export type Mood = 'idle' | 'listening' | 'thinking' | 'speaking'
+/**
+ * A short reaction shown on top of the mood:
+ * happy = a change was made, sorry = the AI couldn't make a change,
+ * error = connection/mic problem, asking = waiting on Kelly (falls back to idle until it has art).
+ */
+export type Reaction = 'happy' | 'sorry' | 'error' | 'asking'
 
-type Frame = 'closed' | 'half' | 'open' | 'blink'
+type Expression = Mood | Reaction
 
-const FRAMES: Frame[] = ['closed', 'half', 'open', 'blink']
-const src = (frame: Frame) => `/avatar/${frame}.png`
+/** Image file in public/avatar for each expression. Missing entries fall back to idle. */
+const FILES: Partial<Record<Expression, string>> = {
+  idle: 'ai-initial-expression',
+  thinking: 'ai-loading',
+  speaking: 'ai-explaining',
+  happy: 'ai-complete-crud-tasks',
+  sorry: 'ai-error',
+  error: 'error',
+}
 
-/** Which frame files exist in public/avatar. Checked once per page load and shared. */
-let availability: Promise<Record<Frame, boolean>> | null = null
+const src = (file: string) => `/avatar/${file}.webp`
 
-function checkFrames(): Promise<Record<Frame, boolean>> {
+/** Which images loaded. Checked once per page load and shared by every avatar. */
+let availability: Promise<Set<string>> | null = null
+
+function checkImages(): Promise<Set<string>> {
   availability ??= Promise.all(
-    FRAMES.map(
-      (frame) =>
-        new Promise<[Frame, boolean]>((resolve) => {
-          // Loading each image here also preloads it, so frame swaps never flicker.
+    [...new Set(Object.values(FILES))].map(
+      (file) =>
+        new Promise<string | null>((resolve) => {
+          // Loading each image here also preloads it, so switching never flickers.
           const img = new Image()
-          img.onload = () => resolve([frame, true])
-          img.onerror = () => resolve([frame, false])
-          img.src = src(frame)
+          img.onload = () => resolve(file)
+          img.onerror = () => resolve(null)
+          img.src = src(file)
         }),
     ),
-  ).then((entries) => Object.fromEntries(entries) as Record<Frame, boolean>)
+  ).then((found) => new Set(found.filter((f): f is string => !!f)))
   return availability
 }
 
-function useFrames() {
-  const [frames, setFrames] = useState<Record<Frame, boolean> | null>(null)
+function useImages() {
+  const [images, setImages] = useState<Set<string> | null>(null)
   useEffect(() => {
     let alive = true
-    void checkFrames().then((f) => alive && setFrames(f))
+    void checkImages().then((found) => alive && setImages(found))
     return () => {
       alive = false
     }
   }, [])
-  return frames
+  return images
 }
 
-const MOUTH_CYCLE: Frame[] = ['half', 'open', 'half', 'closed']
+/** Shown on the placeholder circle if the images fail to load. */
+const PLACEHOLDER_BADGE: Partial<Record<Expression, string>> = {
+  listening: '👂',
+  thinking: '🤔',
+  happy: '😊',
+  sorry: '😅',
+  error: '🙏',
+  asking: '❓',
+}
 
 interface AvatarProps {
   mood: Mood
-  /** Letter shown while no avatar images have been added yet. */
+  reaction?: Reaction | null
+  /** Letter shown if the avatar images can't load. */
   initial?: string
   className?: string
 }
 
-/**
- * Kelly's avatar. With closed/half/open images in public/avatar it moves its mouth while speaking
- * and blinks when idle; without them it shows a placeholder circle that pulses instead.
- */
-export function Avatar({ mood, initial = 'K', className }: AvatarProps) {
-  const frames = useFrames()
-  const [frame, setFrame] = useState<Frame>('closed')
-  const canTalk = !!frames?.closed && !!frames.half && !!frames.open
+/** Kelly's avatar: one expression image per moment (see FILES), falling back to idle. */
+export function Avatar({ mood, reaction = null, initial = 'K', className }: AvatarProps) {
+  const images = useImages()
+  const expression: Expression = reaction ?? mood
+  const file = [FILES[expression], FILES.idle].find((f) => f && images?.has(f)) ?? null
+  const hasOwnImage = !!FILES[expression] && file === FILES[expression]
 
-  // Swap mouth frames every 120 ms while speaking. Real lip-sync isn't possible because the
-  // browser doesn't expose the voice audio, but at this speed it reads as talking.
-  useEffect(() => {
-    if (mood !== 'speaking' || !canTalk) {
-      setFrame('closed')
-      return
-    }
-    let i = 0
-    const id = setInterval(() => setFrame(MOUTH_CYCLE[i++ % MOUTH_CYCLE.length]), 120)
-    return () => clearInterval(id)
-  }, [mood, canTalk])
-
-  // Blink every few seconds while idle, if a blink frame exists.
-  useEffect(() => {
-    if (mood !== 'idle' || !frames?.blink) return
-    let timeout: ReturnType<typeof setTimeout>
-    const schedule = () => {
-      timeout = setTimeout(
-        () => {
-          setFrame('blink')
-          timeout = setTimeout(() => {
-            setFrame('closed')
-            schedule()
-          }, 150)
-        },
-        2500 + Math.random() * 3000,
-      )
-    }
-    schedule()
-    return () => clearTimeout(timeout)
-  }, [mood, frames?.blink])
-
+  // The expression image already shows the state, so the extra motion is kept subtle.
   const motion = cn(
-    mood === 'idle' && 'animate-avatar-breathe',
-    mood === 'thinking' && 'animate-pulse',
-    // Without mouth frames, a gentle pulse stands in for talking.
-    mood === 'speaking' && !canTalk && 'animate-avatar-talk',
+    expression === 'idle' && 'animate-avatar-breathe',
+    mood === 'speaking' && !reaction && 'animate-avatar-talk',
+    mood === 'thinking' && !hasOwnImage && 'animate-pulse',
     mood === 'listening' && 'ring-4 ring-emerald-400 ring-offset-2',
   )
 
-  if (!frames?.closed) {
+  if (!file) {
+    const badge = PLACEHOLDER_BADGE[expression]
     return (
-      <div
-        aria-hidden
-        className={cn(
-          '@container flex aspect-square items-center justify-center rounded-full bg-gradient-to-br from-brand-300 to-brand-600 font-semibold text-white shadow-inner select-none',
-          motion,
-          className,
+      <div aria-hidden className={cn('relative', className)}>
+        <div
+          className={cn(
+            '@container flex size-full items-center justify-center rounded-full bg-gradient-to-br from-brand-300 to-brand-600 font-semibold text-white shadow-inner select-none',
+            motion,
+          )}
+        >
+          <span className="text-[40cqw] leading-none">{initial}</span>
+        </div>
+        {badge && (
+          <span className="animate-fade-in absolute -right-1 -bottom-1 flex size-[45%] max-h-8 max-w-8 items-center justify-center rounded-full bg-white text-sm leading-none shadow ring-1 ring-brand-100">
+            {badge}
+          </span>
         )}
-      >
-        <span className="text-[40cqw] leading-none">{initial}</span>
       </div>
     )
   }
 
   return (
     <img
-      src={src(frame)}
+      // A new key per image gives a soft fade when the expression changes.
+      key={file}
+      src={src(file)}
       alt=""
       draggable={false}
-      className={cn('aspect-square rounded-full object-cover select-none', motion, className)}
+      className={cn('animate-fade-in aspect-square rounded-full object-cover select-none', motion, className)}
     />
   )
 }

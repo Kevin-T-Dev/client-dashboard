@@ -89,50 +89,28 @@ Setting it up by hand instead of the blueprint: **New → Static Site**, build c
 
 ## Assistant (voice + AI chat)
 
-A floating avatar on every page. It reads a daily brief built from local data (no AI), and answers questions by voice through a small server in `server/` that holds the Gemini key.
+A floating avatar at the bottom right of every page. It reads a daily brief built from local data (no AI), answers questions by voice or text, and can add, edit, reschedule, cancel and delete tasks, yoga sessions and appointments (deletes need a confirm tap; every change has Undo).
 
 - **Speech in and out** use the browser's Web Speech API: free, no keys. Voice input works in Chrome, Edge and Safari; Firefox gets the text box only.
 - **Avatar images** go in `public/avatar/` (see the README there). Without them a placeholder circle is shown.
-- **The server** (`server/`, Node 24, no build step) checks the Supabase login and `profiles.approved`, rate-limits each user (30 messages an hour), and calls Gemini. It sends only titles, times, student names and places for today and tomorrow, never notes.
+- **The AI** runs in the Supabase Edge Function `supabase/functions/assistant`. It checks the login and `profiles.approved`, limits each user to 30 messages an hour (table `assistant_usage`), and calls Gemini with the Gemini key kept as a Supabase secret. It sends titles, times, student names, places and package counts only, never notes.
 
-### Run it locally
+### Deploy the assistant (one time, from the repo root)
 
-Put these in `server/.env` or the root `.env` (both are git-ignored):
+Project ref: `iqypoxadfuszivgfjfcg`.
 
-```env
-GEMINI_API_KEY=...            # Google AI Studio -> Get API key. Secret.
-GEMINI_MODEL=gemini-flash-latest
-VITE_SUPABASE_URL=...         # or SUPABASE_URL
-VITE_SUPABASE_PUBLISHABLE_KEY=...   # or SUPABASE_PUBLISHABLE_KEY
-```
+1. **Rate-limit table:** Supabase dashboard → **SQL Editor** → paste `supabase/migrations/20261205140000_assistant_usage.sql` → **Run**.
+2. **Gemini key:** Supabase dashboard → **Edge Functions → Secrets** → add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL=gemini-flash-latest`).
+3. **Deploy the function:**
 
-```bash
-cd server && npm install && cd ..
-npm run server     # terminal 1: assistant API on http://localhost:3000
-npm run dev        # terminal 2: the dashboard
-```
+   ```bash
+   npx supabase login
+   npx supabase functions deploy assistant --project-ref iqypoxadfuszivgfjfcg --no-verify-jwt --use-api
+   ```
 
-In dev the dashboard calls `http://localhost:3000` unless `VITE_ASSISTANT_API_URL` says otherwise.
+   `--no-verify-jwt` is intended: the function checks the login itself. Re-run the deploy command after changing anything in `supabase/functions/assistant/`.
 
-### Deploy the server on Render
-
-**New → Web Service**, pick this repository, then:
-
-| Setting | Value |
-|---|---|
-| Name | `kelly-assistant` (any name; it becomes the URL) |
-| Root Directory | `server` |
-| Runtime | Node |
-| Build Command | `npm install` |
-| Start Command | `npm start` |
-| Instance Type | Free |
-| Health Check Path | `/health` (Advanced) |
-
-Environment variables: `GEMINI_API_KEY` (secret), `GEMINI_MODEL=gemini-flash-latest`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (same values as the dashboard), `ALLOWED_ORIGINS=https://kelly-dashboard.onrender.com`.
-
-Then on the **dashboard's** static site add `VITE_ASSISTANT_API_URL=https://<your-service>.onrender.com` and redeploy.
-
-The free instance sleeps after 15 idle minutes and takes about a minute to wake. The dashboard pings `/health` when it opens to hide most of that.
+The dashboard finds the function from `VITE_SUPABASE_URL`; no extra setting is needed. Local dev (`npm run dev`) talks to the deployed function too (`localhost:5173` is an allowed origin).
 
 ## Project layout
 
