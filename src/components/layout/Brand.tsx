@@ -74,14 +74,10 @@ export function Brand({ variant = 'header' }: { variant?: BrandVariant }) {
           ),
         )}
       </div>
-      <span
-        className={cn(
-          'max-w-full truncate font-bold',
-          variant === 'auth' ? 'text-lg text-stone-900' : 'text-base text-stone-900 group-hover:text-brand-700',
-        )}
-      >
-        {title}
-      </span>
+      {/* The sign-in screen shows only the picture; the card below it carries the heading. */}
+      {variant !== 'auth' && (
+        <span className="max-w-full truncate text-base font-bold text-stone-900 group-hover:text-brand-700">{title}</span>
+      )}
     </>
   )
   const stackedClass = 'flex min-w-0 flex-col items-center gap-3 text-center'
