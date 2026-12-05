@@ -1,6 +1,5 @@
-import type { en } from './en'
-
-export const zh: typeof en = {
+/** All interface text. The dashboard is Chinese-only. */
+export const zh = {
   brand: {
     title: '我的主页',
     named: '{{name}}的主页',

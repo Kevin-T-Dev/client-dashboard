@@ -1,4 +1,3 @@
-import i18n from '@/lib/i18n'
 import { getSupabase, isSupabaseConfigured } from '@/lib/supabase'
 import type { ChatContext, ItemRef } from './brief'
 
@@ -61,15 +60,14 @@ export async function sendChat(messages: ChatMessage[], context: ChatContext): P
   const token = data.session?.access_token
   if (!token) throw new ChatError('signed-out')
 
-  const lang = i18n.language.startsWith('zh') ? 'zh' : 'en'
-  const now = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'full', timeStyle: 'short' }).format(new Date())
+  const now = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeStyle: 'short' }).format(new Date())
 
   let res: Response
   try {
     res = await fetch(`${BASE}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ messages: messages.slice(-20), lang, now, context: context.text }),
+      body: JSON.stringify({ messages: messages.slice(-20), lang: 'zh', now, context: context.text }),
       // Long enough to ride out a cold start on Render's free plan.
       signal: AbortSignal.timeout(75_000),
     })

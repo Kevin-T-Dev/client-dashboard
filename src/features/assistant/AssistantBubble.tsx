@@ -75,7 +75,7 @@ let nextId = 1
  * video-call view. It reads today's brief aloud and answers by voice through the assistant server.
  */
 export function AssistantBubble() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const name = useUserName()
   const speech = useSpeechInput()
   const { stop: stopListening } = speech
@@ -186,12 +186,6 @@ export function AssistantBubble() {
   useEffect(() => {
     if (chat) wakeServer()
   }, [chat])
-
-  // A language switch would leave the voice mid-sentence in the old language.
-  useEffect(() => {
-    stopSpeaking()
-    setMood('idle')
-  }, [i18n.language])
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })

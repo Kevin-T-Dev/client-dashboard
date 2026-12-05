@@ -19,7 +19,6 @@ import { cn } from '@/lib/cn'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { notify } from '../ui/Toaster'
 import { Brand } from './Brand'
-import { LanguageSwitch } from './LanguageSwitch'
 
 const nav = [
   { to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard, end: true },
@@ -222,7 +221,6 @@ export function AppShell() {
               <Brand />
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <LanguageSwitch />
               {auth.configured && (
                 <button
                   type="button"
@@ -238,8 +236,6 @@ export function AppShell() {
           </div>
         </header>
         <main className="relative mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:px-8 md:py-8">
-          {/* Desktop language switch, top right of the page; phones have it in the header. */}
-          <LanguageSwitch className="absolute top-8 right-8 z-10 hidden md:flex" />
           <div key={location.pathname} className="animate-fade-in">
             <Outlet />
           </div>

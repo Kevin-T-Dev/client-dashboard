@@ -53,7 +53,7 @@ export async function buildBrief(name?: string): Promise<Brief> {
   if (parts.length === 0) {
     lines.push(t('assistant.brief.freeDay'))
   } else {
-    const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(parts)
+    const list = new Intl.ListFormat('zh-CN', { type: 'conjunction' }).format(parts)
     lines.push(t('assistant.brief.today', { list }))
 
     // The next thing still ahead today, so the brief stays useful after the first class.
