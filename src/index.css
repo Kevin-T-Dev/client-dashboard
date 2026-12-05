@@ -26,6 +26,30 @@
   --color-accent-700: #743d5f;
   --color-accent-800: #60344f;
   --color-accent-900: #512d44;
+
+  /* Assistant avatar: slow breathing when idle, quick pulse while talking without mouth frames. */
+  --animate-avatar-breathe: avatar-breathe 4s ease-in-out infinite;
+  --animate-avatar-talk: avatar-talk 0.45s ease-in-out infinite;
+
+  @keyframes avatar-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.03);
+    }
+  }
+
+  @keyframes avatar-talk {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.06);
+    }
+  }
 }
 
 :root {
@@ -96,7 +120,9 @@ input[type="number"] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-fade-in {
+  .animate-fade-in,
+  .animate-avatar-breathe,
+  .animate-avatar-talk {
     animation: none;
   }
 }
