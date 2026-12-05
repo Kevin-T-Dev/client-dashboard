@@ -2,12 +2,11 @@ import { Popover } from '@base-ui/react/popover'
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { createContext, useContext, useMemo, useState } from 'react'
 import { DayPicker, type ChevronProps, type MonthCaptionProps } from 'react-day-picker'
-import { enUS, zhCN } from 'react-day-picker/locale'
+import { zhCN } from 'react-day-picker/locale'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/lib/cn'
 import { dayKey, fmtDate, toDate } from '@/lib/dates'
-import { isZh } from '@/lib/i18n'
 
 export interface DatePickerProps {
   /** Selected day as `yyyy-MM-dd`, or an empty string when unset. */
@@ -107,10 +106,9 @@ export function DatePicker({ value, onValueChange, placeholder, clearable, disab
   const selected = value ? toDate(value) : undefined
 
   const captionValue = useMemo<CaptionContextValue>(() => {
-    const locale = isZh() ? 'zh-CN' : 'en-US'
     const months = Array.from({ length: 12 }, (_, m) => ({
       value: m,
-      label: new Date(2000, m, 1).toLocaleDateString(locale, { month: 'long' }),
+      label: new Date(2000, m, 1).toLocaleDateString('zh-CN', { month: 'long' }),
     }))
     const base = new Date().getFullYear()
     const selectedYear = selected?.getFullYear()
@@ -156,7 +154,7 @@ export function DatePicker({ value, onValueChange, placeholder, clearable, disab
                 month={displayMonth}
                 onMonthChange={setDisplayMonth}
                 onSelect={(date) => date && choose(dayKey(date))}
-                locale={isZh() ? zhCN : enUS}
+                locale={zhCN}
                 showOutsideDays
                 autoFocus
                 hideNavigation

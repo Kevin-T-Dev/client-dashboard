@@ -66,7 +66,7 @@ export function MonthCalendar({
   events,
   tone = 'brand',
 }: MonthCalendarProps) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const weekdays = useMemo(() => {
     const monday = new Date(2024, 0, 1)
     return Array.from({ length: 7 }, (_, index) => {
@@ -74,7 +74,7 @@ export function MonthCalendar({
       day.setDate(monday.getDate() + index)
       return fmtWeekday(day)
     })
-  }, [i18n.language])
+  }, [])
   const days = useMemo(() => {
     const start = startOfWeek(startOfMonth(month), { weekStartsOn: 1 })
     const end = endOfWeek(endOfMonth(month), { weekStartsOn: 1 })
@@ -143,7 +143,7 @@ export function MonthCalendar({
               key={key}
               type="button"
               onClick={() => onSelectDay(key)}
-              aria-label={format(date, i18n.language.startsWith('zh') ? 'yyyy年M月d日 EEEE' : 'EEEE d MMMM', { locale: dateLocale() })}
+              aria-label={format(date, 'yyyy年M月d日 EEEE', { locale: dateLocale() })}
               aria-pressed={selected}
               className={cn(
                 'flex min-h-20 flex-col items-stretch gap-1 bg-white p-1.5 text-left transition-colors hover:bg-stone-50 focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-500 sm:min-h-24',
