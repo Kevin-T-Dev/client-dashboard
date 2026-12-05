@@ -89,16 +89,44 @@ const RESPONSE_SCHEMA = {
   required: ['reply', 'items', 'actions'],
 }
 
+/**
+ * A reply that says a change was made ("已为您安排", "已添加", "帮你取消了"…). Used to catch the AI
+ * claiming it did something when no usable action came with the reply.
+ */
+const DONE_VERBS = '(添加|安排|排上|排好|排了|加上|加入|加了|加到|放上|放进|放好|订好|约好|创建|新增|设定|设置|改|更新|调整|移到|改到|取消|删除|移除|完成|标记)'
+const CLAIMS_DONE = new RegExp(
+  [
+    `已(经)?(为|帮|给)(您|你)[^。！？?!]{0,30}?${DONE_VERBS}`, // 已为您将…排上了
+    `我[^。！？?!]{0,4}已(经)?[^。！？?!]{0,30}?${DONE_VERBS}`, // 我已经把…加上了
+    `帮(您|你)[^。！？?!吗]{0,30}?${DONE_VERBS}[^。！？?!吗]{0,10}了`, // 帮你…加上了
+    "I('ve| have) (added|scheduled|booked|created|moved|updated|cancelled|deleted|removed)",
+  ].join('|'),
+  'i',
+)
+
+const NOT_DONE_ZH = '抱歉，刚才这一项我其实没能完成。请再说一次日期、时间和名称，我马上帮你加上。'
+
 /** Reads Gemini's JSON answer; falls back to plain text if it isn't valid JSON. */
 function parseReply(raw: string): ChatReply {
   try {
     const data = JSON.parse(raw) as { reply?: unknown; items?: unknown; actions?: unknown }
-    const reply = typeof data.reply === 'string' ? data.reply.trim() : ''
+    let reply = typeof data.reply === 'string' ? data.reply.trim() : ''
     const items = Array.isArray(data.items)
       ? [...new Set(data.items.filter((i): i is string => typeof i === 'string' && /^[sat]\d{1,3}$/.test(i)))].slice(0, 12)
       : []
+    const actions = cleanActions(data.actions)
+    const asked = Array.isArray(data.actions) ? data.actions.length : 0
+    // Never let Kelly believe something was saved when it wasn't: if the reply claims a change but no
+    // usable action came with it (or some were dropped as incomplete), say so plainly instead.
+    if (reply && actions.length === 0 && CLAIMS_DONE.test(reply)) {
+      console.warn(`Reply claims a change but none of the ${asked} actions were usable`)
+      reply = NOT_DONE_ZH
+    } else if (actions.length > 0 && actions.length < asked) {
+      console.warn(`${asked - actions.length} of ${asked} actions were unusable`)
+      reply = `${reply}（另外有一项没能完成，请再说一次。）`
+    }
     // Valid JSON with an empty reply counts as a failed answer (the caller returns an error).
-    return { reply, items, actions: cleanActions(data.actions) }
+    return { reply, items, actions }
   } catch {
     // Not JSON: use the text as is.
     return { reply: raw.trim(), items: [], actions: [] }
