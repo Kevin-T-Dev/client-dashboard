@@ -39,6 +39,8 @@ export interface AssistantAction {
   provider?: string
   category?: AppointmentCategory
   status?: 'todo' | 'doing' | 'done' | 'planned' | 'tbc' | 'cancelled' | 'upcoming'
+  /** Optional fields Kelly chose to leave empty (the server stops asking for them). */
+  skipped?: 'location'[]
 }
 
 export interface ActionResult {
@@ -67,7 +69,15 @@ async function findStudentId(name?: string): Promise<{ id?: string; unmatched?: 
   return partial.length === 1 ? { id: partial[0].id } : { unmatched: name }
 }
 
+/** The same fields the dashboard's forms insist on (the server checks too; this is a last guard). */
+const REQUIRED: Partial<Record<AssistantAction['type'], (keyof AssistantAction)[]>> = {
+  create_task: ['title'],
+  create_session: ['title', 'date', 'time'],
+  create_appointment: ['title', 'provider', 'date', 'time'],
+}
+
 async function run(action: AssistantAction, refs: Record<string, ItemRef>): Promise<ActionResult> {
+  if (REQUIRED[action.type]?.some((field) => !action[field])) return { ok: false, summary: t('assistant.actions.failed') }
   switch (action.type) {
     case 'create_task': {
       const title = action.title!

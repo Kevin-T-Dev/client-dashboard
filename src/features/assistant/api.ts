@@ -45,16 +45,28 @@ const STATUS_CODES: Record<number, ChatErrorCode> = {
   503: 'busy',
 }
 
+/** A new item Kelly is part-way through adding; the server asks her for the `missing` details. */
+export interface ChatDraft {
+  action: AssistantAction
+  missing: ('title' | 'date' | 'time' | 'location' | 'provider')[]
+}
+
 export interface ChatAnswer {
   reply: string
   /** Schedule items the reply talks about, shown as cards under it. */
   cards: ItemRef[]
   /** Changes the AI asked the dashboard to make. */
   actions: AssistantAction[]
+  /** Set while a new item still needs details; send it back with the next message. */
+  draft: ChatDraft | null
 }
 
 /** Sends the conversation to the server and returns the assistant's reply and its cards. */
-export async function sendChat(messages: ChatMessage[], context: ChatContext): Promise<ChatAnswer> {
+export async function sendChat(
+  messages: ChatMessage[],
+  context: ChatContext,
+  draft: ChatDraft | null = null,
+): Promise<ChatAnswer> {
   if (!chatAvailable()) throw new ChatError('offline')
   const { data } = await getSupabase().auth.getSession()
   const token = data.session?.access_token
@@ -70,7 +82,7 @@ export async function sendChat(messages: ChatMessage[], context: ChatContext): P
         Authorization: `Bearer ${token}`,
         ...(publishableKey ? { apikey: publishableKey } : {}),
       },
-      body: JSON.stringify({ messages: messages.slice(-20), lang: 'zh', now, context: context.text }),
+      body: JSON.stringify({ messages: messages.slice(-20), lang: 'zh', now, context: context.text, draft }),
       // Gemini usually answers in a few seconds; this leaves room for a slow reply.
       signal: AbortSignal.timeout(45_000),
     })
@@ -95,9 +107,19 @@ export async function sendChat(messages: ChatMessage[], context: ChatContext): P
   }
   if (!res) throw new ChatError('offline')
   if (!res.ok) throw new ChatError(STATUS_CODES[res.status] ?? 'failed')
-  const body = (await res.json()) as { reply?: string; items?: string[]; actions?: AssistantAction[] }
+  const body = (await res.json()) as {
+    reply?: string
+    items?: string[]
+    actions?: AssistantAction[]
+    draft?: ChatDraft | null
+  }
   if (!body.reply) throw new ChatError('failed')
   // Tags the AI made up, or that point outside this context, are dropped.
   const cards = (body.items ?? []).map((tag) => context.refs[tag]).filter((ref): ref is ItemRef => !!ref)
-  return { reply: body.reply, cards, actions: Array.isArray(body.actions) ? body.actions : [] }
+  return {
+    reply: body.reply,
+    cards,
+    actions: Array.isArray(body.actions) ? body.actions : [],
+    draft: body.draft && Array.isArray(body.draft.missing) ? body.draft : null,
+  }
 }

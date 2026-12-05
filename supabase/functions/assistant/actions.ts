@@ -44,6 +44,29 @@ export interface Action {
   provider?: string
   category?: (typeof CATEGORIES)[number]
   status?: (typeof STATUSES)[number]
+  /** Optional fields Kelly said to leave empty ("不用地点"), so the app stops asking for them. */
+  skipped?: SkippableField[]
+}
+
+/**
+ * What each new item must have before it is created, mirroring the dashboard's own forms
+ * (SessionDialog, AppointmentDialog, TaskDialog) plus the date and time the form fills in itself.
+ * `location` is optional in the yoga form, but Kelly wants to be asked; she can say "不用" to skip it.
+ */
+export type Field = 'title' | 'date' | 'time' | 'location' | 'provider'
+const SKIPPABLE = ['location'] as const
+type SkippableField = (typeof SKIPPABLE)[number]
+
+export const REQUIRED_FIELDS: Partial<Record<ActionType, Field[]>> = {
+  create_session: ['date', 'time', 'title', 'location'],
+  create_appointment: ['date', 'time', 'title', 'provider'],
+  create_task: ['title'],
+}
+
+/** A new item that is still missing required details; the app asks Kelly for them. */
+export interface Draft {
+  action: Action
+  missing: Field[]
 }
 
 const str = { type: Type.STRING }
@@ -68,6 +91,7 @@ export const ACTION_SCHEMA = {
     provider: str,
     category: oneOf(CATEGORIES),
     status: oneOf(STATUSES),
+    skipped: { type: Type.ARRAY, items: oneOf(SKIPPABLE) },
   },
   required: ['type'],
 }
@@ -79,12 +103,10 @@ export const ACTION_RULES = [
   '- create_task: title (required); date = due date if she gives one; priority (default medium);',
   '  area: yoga, appointments or others (default others).',
   '- complete_task: ref = the task tag (t#) from the schedule.',
-  '- create_session (a yoga class): date and time (required); title (name it yourself if she does not,',
-  '  short and in her language, e.g. "瑜伽课" or "私教课 · Amy"); durationMinutes (default 60);',
+  '- create_session (a yoga class): title, date, time and location (all required); durationMinutes (default 60);',
   '  sessionKind (one-on-one with a student, group-class, workshop, self-practice); role: teaching (default)',
   '  or attending when she joins as a student; studentName if she names one; location if given.',
-  '- create_appointment (beauty or health): provider (shop, salon or clinic), date and time (required);',
-  '  title (name it yourself if she does not, e.g. "做脸");',
+  '- create_appointment (beauty or health): title, provider (shop, salon or clinic), date and time (all required);',
   '  durationMinutes (default 60); category (facial, hair, nails, massage, body, medical, other); location if given.',
   '- reschedule: ref = tag of the session (s#), appointment (a#) or task (t#); the new date and/or time.',
   '  Keep the old time when she only changes the day; durationMinutes only if she changes the length.',
@@ -97,7 +119,12 @@ export const ACTION_RULES = [
   '  to confirm before anything is deleted, so in "reply" say you will remove it once she confirms.',
   '  Prefer cancel for sessions and appointments unless she clearly says delete or remove.',
   'Turn relative dates ("next Wednesday", "tomorrow") into yyyy-MM-dd using today\'s date from the schedule.',
-  'If a required detail is missing or unclear (no time, which of two students, which task), do not guess:',
+  'Adding something new is a short conversation, like filling in the form together:',
+  '- Always put the create action in "actions" with every detail she has given so far, even when some',
+  '  required ones are missing. Never invent a missing title, location, shop, date or time. The app checks',
+  '  the action against the form and, if anything is missing, asks her for it and keeps the rest.',
+  '- If she says she does not need a location ("不用地点", "没有地点"), put "location" in "skipped".',
+  'For other changes, if it is unclear which item she means (which of two students, which task),',
   'ask one short question in "reply" and leave "actions" empty.',
   'Items in the past (from the "Past" section) can be updated, cancelled or deleted too.',
   'Beauty packages are read-only: answer questions about them, but you cannot change them.',
@@ -106,18 +133,6 @@ export const ACTION_RULES = [
   'Never say in "reply" that something was added, changed, cancelled or removed unless the matching',
   'action is in "actions" with every required field filled in. Saying it without the action is a lie to Kelly.',
 ].join('\n')
-
-/** Titles used when the AI leaves one out, so a clear request isn't dropped over a missing name. */
-const DEFAULT_SESSION_TITLE = '瑜伽课'
-const DEFAULT_APPOINTMENT_TITLES: Record<(typeof CATEGORIES)[number], string> = {
-  facial: '做脸',
-  hair: '做头发',
-  nails: '做指甲',
-  massage: '按摩',
-  body: '身体护理',
-  medical: '看诊',
-  other: '预约',
-}
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -133,13 +148,31 @@ function pick<T extends string>(value: unknown, allowed: readonly T[]): T | unde
   return allowed.includes(value as T) ? (value as T) : undefined
 }
 
+/** Which required fields an action still lacks (only for new items; see REQUIRED_FIELDS). */
+export function missingFields(action: Action): Field[] {
+  const skipped = new Set<string>(action.skipped ?? [])
+  return (REQUIRED_FIELDS[action.type] ?? []).filter((f) => action[f] === undefined && !skipped.has(f))
+}
+
+export interface CleanResult {
+  /** Complete, valid actions the dashboard can apply now. */
+  actions: Action[]
+  /** The first new item that still needs details from Kelly, if any. */
+  draft: Draft | null
+  /** Actions thrown away as malformed. */
+  dropped: number
+}
+
 /**
- * Keeps only well-formed actions with what each type needs. Anything malformed is dropped
- * rather than half-applied; at most 5 per reply.
+ * Checks each action against what the dashboard's forms require. Complete ones are kept (at most 5);
+ * a new item with details missing becomes the draft so the app can ask for them; anything else
+ * malformed is dropped rather than half-applied. `draft`, when given, is the item already being
+ * filled in: its details are carried into a new action of the same type the AI forgot to repeat.
  */
-export function cleanActions(raw: unknown): Action[] {
-  if (!Array.isArray(raw)) return []
-  const out: Action[] = []
+export function cleanActions(raw: unknown, draft?: Draft | null): CleanResult {
+  const result: CleanResult = { actions: [], draft: null, dropped: 0 }
+  if (!Array.isArray(raw)) return result
+  const out = result.actions
   const seen = new Set<string>()
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
@@ -169,9 +202,29 @@ export function cleanActions(raw: unknown): Action[] {
       provider: text(a.provider, 80),
       category: pick(a.category, CATEGORIES),
     }
+    const skipped = Array.isArray(a.skipped) ? a.skipped.filter((f): f is SkippableField => SKIPPABLE.includes(f)) : []
+    if (skipped.length) action.skipped = [...new Set(skipped)]
+    // A location given explicitly overrides an earlier "skip".
+    if (action.location && action.skipped) action.skipped = action.skipped.filter((f) => f !== 'location')
+    // Carry over what Kelly already gave for the item being filled in, if the AI didn't repeat it.
+    if (draft && draft.action.type === type) {
+      for (const [key, value] of Object.entries(draft.action)) {
+        const k = key as keyof Action
+        if (action[k] === undefined) (action as unknown as Record<string, unknown>)[k] = value
+      }
+    }
 
-    if (!action.title && type === 'create_session') action.title = DEFAULT_SESSION_TITLE
-    if (!action.title && type === 'create_appointment') action.title = DEFAULT_APPOINTMENT_TITLES[action.category ?? 'other']
+    // New items: compare with the form. Missing details make it a draft instead of dropping it.
+    if (REQUIRED_FIELDS[type]) {
+      const missing = missingFields(action)
+      if (missing.length) {
+        if (!result.draft) {
+          const clean = Object.fromEntries(Object.entries(action).filter(([, v]) => v !== undefined)) as unknown as Action
+          result.draft = { action: clean, missing }
+        } else result.dropped++
+        continue
+      }
+    }
 
     const status = pick(a.status, STATUSES)
     action.status = status
@@ -182,8 +235,8 @@ export function cleanActions(raw: unknown): Action[] {
     const valid =
       (type === 'create_task' && action.title) ||
       (type === 'complete_task' && ref?.startsWith('t')) ||
-      (type === 'create_session' && action.title && date && time) ||
-      (type === 'create_appointment' && action.title && action.provider && date && time) ||
+      (type === 'create_session' && action.title && action.date && action.time) ||
+      (type === 'create_appointment' && action.title && action.provider && action.date && action.time) ||
       (type === 'reschedule' && ref && (date || time)) ||
       (type === 'update' && ref && editFields.some((f) => f !== undefined)) ||
       (type === 'cancel' && ref && /^[sa]/.test(ref)) ||
@@ -191,6 +244,7 @@ export function cleanActions(raw: unknown): Action[] {
     if (!valid) {
       // Logged so a dropped request shows up in the function logs (no personal data beyond the action).
       console.warn('Dropped an incomplete action:', JSON.stringify(a).slice(0, 300))
+      result.dropped++
       continue
     }
 
@@ -202,5 +256,12 @@ export function cleanActions(raw: unknown): Action[] {
     out.push(clean)
     if (out.length === 5) break
   }
-  return out
+  return result
+}
+
+/** Checks a draft sent back by the app, so only well-formed fields are trusted. */
+export function cleanDraft(raw: unknown): Draft | null {
+  if (!raw || typeof raw !== 'object') return null
+  const { draft } = cleanActions([(raw as { action?: unknown }).action])
+  return draft
 }

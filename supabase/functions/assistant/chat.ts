@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from 'npm:@google/genai@^1'
-import { ACTION_RULES, ACTION_SCHEMA, cleanActions, type Action } from './actions.ts'
+import { ACTION_RULES, ACTION_SCHEMA, cleanActions, cleanDraft, type Action, type Draft, type Field } from './actions.ts'
 import { config as env } from './config.ts'
 
 // Created on first use, so a missing key is reported clearly instead of crashing at start-up.
@@ -18,6 +18,8 @@ export interface ChatRequest {
   now: string
   /** The next two weeks as plain text (titles and times only), so she can ask about them. */
   context?: string
+  /** A new item Kelly is part-way through adding, from the previous reply. */
+  draft?: Draft | null
 }
 
 const MAX_MESSAGES = 20
@@ -44,10 +46,23 @@ export function parseChatRequest(body: unknown): ChatRequest | string {
     lang: b.lang === 'en' ? 'en' : 'zh',
     now: typeof b.now === 'string' ? b.now.slice(0, 100) : new Date().toISOString(),
     context: typeof b.context === 'string' ? b.context.slice(0, MAX_CONTEXT) : undefined,
+    draft: cleanDraft(b.draft),
   }
 }
 
-function systemPrompt({ lang, now, context }: ChatRequest): string {
+/** Tells the AI which item is being filled in, so her answer ("在 Just Yoga，叫晨练") completes it. */
+function draftNote(draft: Draft | null | undefined): string {
+  if (!draft) return ''
+  const { type, ...given } = draft.action
+  return [
+    `IN PROGRESS: Kelly is adding a ${type}. Details so far: ${JSON.stringify(given)}.`,
+    `Still missing: ${draft.missing.join(', ')}. If her latest message gives any of them (or says to skip the`,
+    `location), return the ${type} action again with ALL details (the ones above plus the new ones).`,
+    'If she cancels ("算了", "不用了") or clearly changes the subject, leave it out of "actions".',
+  ].join('\n')
+}
+
+function systemPrompt({ lang, now, context, draft }: ChatRequest): string {
   return [
     "You are Kelly's friendly personal assistant inside her dashboard. Kelly is a yoga instructor;",
     'the dashboard holds her yoga sessions, students, lesson plans, beauty appointments, packages and tasks.',
@@ -65,6 +80,7 @@ function systemPrompt({ lang, now, context }: ChatRequest): string {
     '  unless she has clearly asked you to add it already.',
     `- Reply in ${lang === 'zh' ? 'Simplified Chinese' : 'English'}, unless she writes in another language; then match her.`,
     ACTION_RULES,
+    draftNote(draft),
     "If you don't know something about her schedule, say so; never invent sessions, names, times or tags.",
     `Current local time: ${now}.`,
     context ?? 'Her schedule was not provided.',
@@ -77,6 +93,8 @@ export interface ChatReply {
   items: string[]
   /** Changes for the dashboard to apply, each with an Undo. */
   actions: Action[]
+  /** A new item still missing details; the reply asks Kelly for them. */
+  draft: Draft | null
 }
 
 const RESPONSE_SCHEMA = {
@@ -106,30 +124,78 @@ const CLAIMS_DONE = new RegExp(
 
 const NOT_DONE_ZH = '抱歉，刚才这一项我其实没能完成。请再说一次日期、时间和名称，我马上帮你加上。'
 
-/** Reads Gemini's JSON answer; falls back to plain text if it isn't valid JSON. */
-function parseReply(raw: string): ChatReply {
+/** How to ask for each missing detail, per kind of item. */
+const ASK: Record<string, Partial<Record<Field, string>>> = {
+  create_session: {
+    date: '是哪一天',
+    time: '几点开始',
+    title: '叫什么名字',
+    location: '在哪里上课（不需要地点的话说“不用”）',
+  },
+  create_appointment: { date: '是哪一天', time: '几点', title: '是做什么项目', provider: '是哪家店' },
+  create_task: { title: '要做的事情是什么' },
+}
+const ITEM_NAME: Record<string, string> = {
+  create_session: '这节瑜伽课',
+  create_appointment: '这个预约',
+  create_task: '这个待办',
+}
+
+/** One question listing everything still missing, e.g. "好的！这节瑜伽课叫什么名字，在哪里上课？". */
+export function askFor(draft: Draft): string {
+  const asks = draft.missing.map((f) => ASK[draft.action.type]?.[f] ?? f)
+  return `好的！${ITEM_NAME[draft.action.type] ?? ''}${asks.join('，')}？`
+}
+
+const ASKS_BACK = /[？?]\s*$/
+/** Words that show the AI's own question already covers a missing detail. */
+const FIELD_WORDS: Record<Field, RegExp> = {
+  title: /名|叫什么|项目/,
+  date: /哪.?天|日期|几号/,
+  time: /几点|时间/,
+  location: /哪里|地点|在哪/,
+  provider: /店|哪家/,
+}
+
+/**
+ * Reads Gemini's JSON answer; falls back to plain text if it isn't valid JSON.
+ * `previous` is the draft that was in progress before this message.
+ */
+export function parseReply(raw: string, previous: Draft | null = null): ChatReply {
   try {
     const data = JSON.parse(raw) as { reply?: unknown; items?: unknown; actions?: unknown }
     let reply = typeof data.reply === 'string' ? data.reply.trim() : ''
     const items = Array.isArray(data.items)
       ? [...new Set(data.items.filter((i): i is string => typeof i === 'string' && /^[sat]\d{1,3}$/.test(i)))].slice(0, 12)
       : []
-    const actions = cleanActions(data.actions)
+    const cleaned = cleanActions(data.actions, previous)
+    const { actions } = cleaned
+    let { draft } = cleaned
     const asked = Array.isArray(data.actions) ? data.actions.length : 0
-    // Never let Kelly believe something was saved when it wasn't: if the reply claims a change but no
-    // usable action came with it (or some were dropped as incomplete), say so plainly instead.
-    if (reply && actions.length === 0 && CLAIMS_DONE.test(reply)) {
+    // The AI is still asking about the item in progress without repeating it: keep it alive.
+    if (!draft && previous && asked === 0 && ASKS_BACK.test(reply)) draft = previous
+
+    if (draft) {
+      // Something is still missing: ask for exactly what the form needs. The AI's own question is kept
+      // when it has one; otherwise (or if it wrongly claims the item was added) the app's question is used.
+      if (!ASKS_BACK.test(reply) || CLAIMS_DONE.test(reply)) reply = askFor(draft)
+      else if (actions.length === 0 && !draft.missing.some((f) => FIELD_WORDS[f].test(reply))) {
+        // Its question is about something else: add the missing details so nothing is skipped.
+        reply = `${reply} ${askFor(draft)}`
+      }
+    } else if (reply && actions.length === 0 && CLAIMS_DONE.test(reply)) {
+      // Never let Kelly believe something was saved when it wasn't.
       console.warn(`Reply claims a change but none of the ${asked} actions were usable`)
       reply = NOT_DONE_ZH
-    } else if (actions.length > 0 && actions.length < asked) {
+    } else if (actions.length > 0 && cleaned.dropped > 0) {
       console.warn(`${asked - actions.length} of ${asked} actions were unusable`)
       reply = `${reply}（另外有一项没能完成，请再说一次。）`
     }
     // Valid JSON with an empty reply counts as a failed answer (the caller returns an error).
-    return { reply, items, actions }
+    return { reply, items, actions, draft }
   } catch {
     // Not JSON: use the text as is.
-    return { reply: raw.trim(), items: [], actions: [] }
+    return { reply: raw.trim(), items: [], actions: [], draft: previous }
   }
 }
 
@@ -152,7 +218,7 @@ async function generate(request: ChatRequest, model: string): Promise<ChatReply>
       responseSchema: RESPONSE_SCHEMA,
     },
   })
-  return parseReply(result.text ?? '')
+  return parseReply(result.text ?? '', request.draft ?? null)
 }
 
 /**
