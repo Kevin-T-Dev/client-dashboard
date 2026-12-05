@@ -3,6 +3,7 @@ import {
   CircleCheck,
   Mic,
   MicOff,
+  Pencil,
   Play,
   RotateCcw,
   SendHorizontal,
@@ -15,8 +16,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useUserName } from '@/auth/AuthProvider'
 import { cn } from '@/lib/cn'
+import { fmtDayLabel } from '@/lib/dates'
 import { runActions, type ActionResult } from './actions'
-import { ChatError, chatAvailable, sendChat, type ChatMessage } from './api'
+import { ChatError, chatAvailable, sendChat, type ChatDraft, type ChatMessage } from './api'
 import { Avatar, type Mood, type Reaction } from './Avatar'
 import { briefPending, buildBrief, buildContext, markBriefHeard, type ItemRef } from './brief'
 import { ScheduleCards } from './ScheduleCards'
@@ -43,6 +45,23 @@ interface ThreadItem extends ChatMessage {
     pending?: boolean
     kept?: boolean
   }[]
+  /** A new item still being filled in when this reply was given (shown while it is the current one). */
+  draft?: ChatDraft
+  draftCancelled?: boolean
+}
+
+/** The details collected so far for a new item, as short chips: "12月12日 周六", "09:00", "晨练"… */
+function draftChips(draft: ChatDraft, t: (key: string) => string): string[] {
+  const a = draft.action
+  return [
+    a.date && fmtDayLabel(a.date),
+    a.time && (a.durationMinutes ? `${a.time} · ${a.durationMinutes} 分钟` : a.time),
+    a.title,
+    a.studentName,
+    a.provider,
+    a.location,
+    a.skipped?.includes('location') && t('assistant.draft.noLocation'),
+  ].filter((chip): chip is string => !!chip)
 }
 
 let nextId = 1
@@ -93,6 +112,9 @@ export function AssistantBubble() {
   const askingRef = useRef(false)
   const undoers = useRef(new Map<string, () => Promise<void>>())
   const confirmers = useRef(new Map<string, () => Promise<ActionResult>>())
+  /** The new item being filled in, sent with the next question so Kelly's answer completes it. */
+  const draftRef = useRef<ChatDraft | null>(null)
+  const [draftMessage, setDraftMessage] = useState<number | null>(null)
   const chat = chatAvailable()
 
   const push = useCallback((item: Omit<ThreadItem, 'id'>) => {
@@ -162,10 +184,14 @@ export function AssistantBubble() {
         const answer = await sendChat(
           history.map(({ role, text: body }) => ({ role, text: body })),
           context,
+          draftRef.current,
         )
         // Apply the changes straight away; each one gets an Undo in the chat.
         const results = await runActions(answer.actions, context.refs)
         const id = nextId++
+        // Keep the unfinished item (if any) for the next question; otherwise it's done or dropped.
+        draftRef.current = answer.draft
+        setDraftMessage(answer.draft ? id : null)
         results.forEach((r, i) => {
           if (r.undo) undoers.current.set(`${id}:${i}`, r.undo)
           if (r.confirm) confirmers.current.set(`${id}:${i}`, r.confirm)
@@ -184,6 +210,7 @@ export function AssistantBubble() {
             changes: results.length
               ? results.map(({ summary, ok, confirm }) => ({ summary, ok, pending: !!confirm }))
               : undefined,
+            draft: answer.draft ?? undefined,
           },
         ])
         // Pick the expression for after the reply: asking while a delete waits for her tap (until she
@@ -192,7 +219,8 @@ export function AssistantBubble() {
         const applied = results.some((r) => r.ok && !r.confirm)
         const failed = results.length > 0 && results.every((r) => !r.ok)
         const asksBack = !results.length && /[?？]\s*$/.test(answer.reply)
-        if (pending) await say(answer.reply, 'asking', 0)
+        // Waiting on her for a delete or for missing details: keep asking until she answers.
+        if (pending || answer.draft) await say(answer.reply, 'asking', 0)
         else if (applied) await say(answer.reply, 'happy')
         else if (failed) await say(answer.reply, 'sorry')
         else if (asksBack) await say(answer.reply, 'asking', 5000)
@@ -248,6 +276,17 @@ export function AssistantBubble() {
       }
     },
     [markChange, react, t],
+  )
+
+  /** Kelly tapped 取消 on an item being filled in: forget it, so her next message starts fresh. */
+  const cancelDraft = useCallback(
+    (messageId: number) => {
+      draftRef.current = null
+      setDraftMessage(null)
+      setThread((items) => items.map((m) => (m.id === messageId ? { ...m, draftCancelled: true } : m)))
+      react(null)
+    },
+    [react],
   )
 
   const keep = useCallback(
@@ -483,6 +522,50 @@ export function AssistantBubble() {
                     </li>
                   ))}
                 </ul>
+              )}
+              {m.draft && (m.id === draftMessage || m.draftCancelled) && (
+                <div
+                  className={cn(
+                    'rounded-xl border border-dashed px-2.5 py-2 text-[13px]',
+                    m.draftCancelled
+                      ? 'border-stone-200 bg-stone-50 text-stone-400'
+                      : 'border-amber-300 bg-amber-50 text-amber-900',
+                  )}
+                >
+                  <div className="flex items-center gap-2">
+                    <Pencil size={15} className="shrink-0" aria-hidden />
+                    <span className={cn('min-w-0 flex-1 font-medium', m.draftCancelled && 'line-through')}>
+                      {t(`assistant.draft.${m.draft.action.type}`)}
+                    </span>
+                    {m.draftCancelled ? (
+                      <span className="shrink-0 text-xs">{t('assistant.draft.cancelled')}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => cancelDraft(m.id)}
+                        className="shrink-0 rounded-lg px-2 py-0.5 text-xs font-medium hover:bg-amber-100"
+                      >
+                        {t('assistant.draft.cancel')}
+                      </button>
+                    )}
+                  </div>
+                  {draftChips(m.draft, t).length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {draftChips(m.draft, t).map((chip) => (
+                        <span key={chip} className="rounded-md bg-white/80 px-1.5 py-0.5 ring-1 ring-amber-200">
+                          {chip}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {!m.draftCancelled && (
+                    <p className="mt-1.5 text-xs text-amber-700">
+                      {t('assistant.draft.missing', {
+                        fields: m.draft.missing.map((f) => t(`assistant.fields.${f}`)).join('、'),
+                      })}
+                    </p>
+                  )}
+                </div>
               )}
               {m.cards && m.cards.length > 0 && <ScheduleCards items={m.cards} />}
             </div>
