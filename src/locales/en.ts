@@ -615,6 +615,16 @@ export const en = {
       noSpeech: "Didn't hear anything. Check that the right microphone is selected and not muted, then try again.",
       micFailed: "Couldn't hear that. Try again, or type instead.",
     },
+    cards: {
+      open: 'Open in the dashboard',
+      tbc: 'To be confirmed',
+      attending: 'Attending',
+      cancelled: 'Cancelled',
+      high: 'High priority',
+      due: 'Due {{date}}',
+      overdue: 'Overdue since {{date}}',
+      noDue: 'No due date',
+    },
     mood: {
       idle: 'Ready',
       listening: 'Listening…',

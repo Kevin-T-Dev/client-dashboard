@@ -17,7 +17,8 @@ import { useUserName } from '@/auth/AuthProvider'
 import { cn } from '@/lib/cn'
 import { ChatError, chatAvailable, sendChat, wakeServer, type ChatMessage } from './api'
 import { Avatar, type Mood } from './Avatar'
-import { briefPending, buildBrief, buildContext, markBriefHeard } from './brief'
+import { briefPending, buildBrief, buildContext, markBriefHeard, type ItemRef } from './brief'
+import { ScheduleCards } from './ScheduleCards'
 import { canSpeak, speak, stopSpeaking } from './speech'
 import { useSpeechInput, type SpeechInputError } from './useSpeechInput'
 
@@ -27,6 +28,8 @@ interface ThreadItem extends ChatMessage {
   id: number
   /** Error notices are shown in the thread but never sent back to the AI. */
   error?: boolean
+  /** Sessions, appointments or tasks to show as cards under the message. */
+  cards?: ItemRef[]
 }
 
 /** Front camera preview for the call view. Shown on this device only; nothing is recorded or sent. */
@@ -108,7 +111,9 @@ export function AssistantBubble() {
     markBriefHeard()
     setPending(false)
     setThread((items) =>
-      items[items.length - 1]?.text === brief.text ? items : [...items, { role: 'assistant', text: brief.text, id: nextId++ }],
+      items[items.length - 1]?.text === brief.text
+        ? items
+        : [...items, { role: 'assistant', text: brief.text, cards: brief.cards, id: nextId++ }],
     )
     await say(brief.text)
   }, [name, say])
@@ -129,8 +134,8 @@ export function AssistantBubble() {
           history.map(({ role, text: body }) => ({ role, text: body })),
           await buildContext(),
         )
-        push({ role: 'assistant', text: answer })
-        await say(answer)
+        push({ role: 'assistant', text: answer.reply, cards: answer.cards })
+        await say(answer.reply)
       } catch (err) {
         const code = err instanceof ChatError ? err.code : 'failed'
         push({ role: 'assistant', text: t(`assistant.errors.${code}`), error: true })
@@ -284,7 +289,7 @@ export function AssistantBubble() {
       <div
         role="dialog"
         aria-label={t('assistant.title')}
-        className="animate-fade-in fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 flex max-h-[calc(100dvh-7rem)] flex-col overflow-hidden rounded-2xl border border-brand-100 bg-white shadow-xl shadow-brand-200/50 md:inset-x-auto md:right-6 md:bottom-6 md:max-h-[min(40rem,calc(100dvh-3rem))] md:w-96"
+        className="animate-fade-in fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 flex max-h-[calc(100dvh-7rem)] flex-col overflow-hidden rounded-2xl border border-brand-100 bg-white shadow-xl shadow-brand-200/50 md:inset-x-auto md:right-6 md:bottom-6 md:max-h-[min(44rem,calc(100dvh-3rem))] md:w-[26rem]"
       >
         <div className="flex items-center gap-3 border-b border-brand-50 px-3 py-2.5">
           <Avatar mood={mood} initial={initial} className="size-12 shrink-0" />
@@ -322,18 +327,20 @@ export function AssistantBubble() {
             <p className="px-1 text-stone-400">{chat ? t('assistant.chatHint') : t('assistant.briefHint')}</p>
           )}
           {thread.map((m) => (
-            <div
-              key={m.id}
-              className={cn(
-                'w-fit max-w-[85%] rounded-2xl px-3 py-2 whitespace-pre-wrap',
-                m.role === 'user'
-                  ? 'ml-auto rounded-br-md bg-brand-600 text-white'
-                  : m.error
-                    ? 'rounded-bl-md bg-amber-50 text-amber-800'
-                    : 'rounded-bl-md bg-stone-100 text-stone-800',
-              )}
-            >
-              {m.text}
+            <div key={m.id} className="space-y-2">
+              <div
+                className={cn(
+                  'w-fit max-w-[85%] rounded-2xl px-3 py-2 whitespace-pre-wrap',
+                  m.role === 'user'
+                    ? 'ml-auto rounded-br-md bg-brand-600 text-white'
+                    : m.error
+                      ? 'rounded-bl-md bg-amber-50 text-amber-800'
+                      : 'rounded-bl-md bg-stone-100 text-stone-800',
+                )}
+              >
+                {m.text}
+              </div>
+              {m.cards && m.cards.length > 0 && <ScheduleCards items={m.cards} />}
             </div>
           ))}
           {speech.interim && (

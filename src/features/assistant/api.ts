@@ -1,5 +1,6 @@
 import i18n from '@/lib/i18n'
 import { getSupabase, isSupabaseConfigured } from '@/lib/supabase'
+import type { ChatContext, ItemRef } from './brief'
 
 export interface ChatMessage {
   role: 'user' | 'assistant'
@@ -47,8 +48,14 @@ const STATUS_CODES: Record<number, ChatErrorCode> = {
   503: 'busy',
 }
 
-/** Sends the conversation to the server and returns the assistant's reply. */
-export async function sendChat(messages: ChatMessage[], context: string): Promise<string> {
+export interface ChatAnswer {
+  reply: string
+  /** Schedule items the reply talks about, shown as cards under it. */
+  cards: ItemRef[]
+}
+
+/** Sends the conversation to the server and returns the assistant's reply and its cards. */
+export async function sendChat(messages: ChatMessage[], context: ChatContext): Promise<ChatAnswer> {
   if (!chatAvailable()) throw new ChatError('offline')
   const { data } = await getSupabase().auth.getSession()
   const token = data.session?.access_token
@@ -62,7 +69,7 @@ export async function sendChat(messages: ChatMessage[], context: string): Promis
     res = await fetch(`${BASE}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ messages: messages.slice(-20), lang, now, context }),
+      body: JSON.stringify({ messages: messages.slice(-20), lang, now, context: context.text }),
       // Long enough to ride out a cold start on Render's free plan.
       signal: AbortSignal.timeout(75_000),
     })
@@ -70,7 +77,9 @@ export async function sendChat(messages: ChatMessage[], context: string): Promis
     throw new ChatError('offline')
   }
   if (!res.ok) throw new ChatError(STATUS_CODES[res.status] ?? 'failed')
-  const body = (await res.json()) as { reply?: string }
+  const body = (await res.json()) as { reply?: string; items?: string[] }
   if (!body.reply) throw new ChatError('failed')
-  return body.reply
+  // Tags the AI made up, or that point outside this context, are dropped.
+  const cards = (body.items ?? []).map((tag) => context.refs[tag]).filter((ref): ref is ItemRef => !!ref)
+  return { reply: body.reply, cards }
 }
