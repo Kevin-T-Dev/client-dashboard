@@ -79,10 +79,12 @@ export const ACTION_RULES = [
   '- create_task: title (required); date = due date if she gives one; priority (default medium);',
   '  area: yoga, appointments or others (default others).',
   '- complete_task: ref = the task tag (t#) from the schedule.',
-  '- create_session (a yoga class): title, date and time (all required); durationMinutes (default 60);',
+  '- create_session (a yoga class): date and time (required); title (name it yourself if she does not,',
+  '  short and in her language, e.g. "瑜伽课" or "私教课 · Amy"); durationMinutes (default 60);',
   '  sessionKind (one-on-one with a student, group-class, workshop, self-practice); role: teaching (default)',
   '  or attending when she joins as a student; studentName if she names one; location if given.',
-  '- create_appointment (beauty or health): title, provider (shop, salon or clinic), date and time (all required);',
+  '- create_appointment (beauty or health): provider (shop, salon or clinic), date and time (required);',
+  '  title (name it yourself if she does not, e.g. "做脸");',
   '  durationMinutes (default 60); category (facial, hair, nails, massage, body, medical, other); location if given.',
   '- reschedule: ref = tag of the session (s#), appointment (a#) or task (t#); the new date and/or time.',
   '  Keep the old time when she only changes the day; durationMinutes only if she changes the length.',
@@ -101,7 +103,21 @@ export const ACTION_RULES = [
   'Beauty packages are read-only: answer questions about them, but you cannot change them.',
   'When you do make changes, say briefly what you did in "reply" (the app shows an Undo button), and put',
   'the tags of any existing items you changed in "items".',
+  'Never say in "reply" that something was added, changed, cancelled or removed unless the matching',
+  'action is in "actions" with every required field filled in. Saying it without the action is a lie to Kelly.',
 ].join('\n')
+
+/** Titles used when the AI leaves one out, so a clear request isn't dropped over a missing name. */
+const DEFAULT_SESSION_TITLE = '瑜伽课'
+const DEFAULT_APPOINTMENT_TITLES: Record<(typeof CATEGORIES)[number], string> = {
+  facial: '做脸',
+  hair: '做头发',
+  nails: '做指甲',
+  massage: '按摩',
+  body: '身体护理',
+  medical: '看诊',
+  other: '预约',
+}
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -154,6 +170,9 @@ export function cleanActions(raw: unknown): Action[] {
       category: pick(a.category, CATEGORIES),
     }
 
+    if (!action.title && type === 'create_session') action.title = DEFAULT_SESSION_TITLE
+    if (!action.title && type === 'create_appointment') action.title = DEFAULT_APPOINTMENT_TITLES[action.category ?? 'other']
+
     const status = pick(a.status, STATUSES)
     action.status = status
     const editFields = [
@@ -169,7 +188,11 @@ export function cleanActions(raw: unknown): Action[] {
       (type === 'update' && ref && editFields.some((f) => f !== undefined)) ||
       (type === 'cancel' && ref && /^[sa]/.test(ref)) ||
       (type === 'delete' && ref)
-    if (!valid) continue
+    if (!valid) {
+      // Logged so a dropped request shows up in the function logs (no personal data beyond the action).
+      console.warn('Dropped an incomplete action:', JSON.stringify(a).slice(0, 300))
+      continue
+    }
 
     // Drop undefined fields and exact duplicates in the same reply.
     const clean = Object.fromEntries(Object.entries(action).filter(([, v]) => v !== undefined)) as unknown as Action
