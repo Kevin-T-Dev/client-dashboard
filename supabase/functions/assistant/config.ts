@@ -32,8 +32,17 @@ export const config = {
   geminiKey: get('GEMINI_API_KEY') ?? '',
   /** Tried first: the smarter model, but the free tier allows only about 20 requests a day. */
   geminiModel: get('GEMINI_MODEL') ?? 'gemini-flash-latest',
-  /** Used when the first model's free quota is used up: lighter, about 500 free requests a day. */
-  geminiFallbackModel: get('GEMINI_FALLBACK_MODEL') ?? 'gemini-flash-lite-latest',
+  /**
+   * Tried in order when the model before runs out of free quota. Google counts the free daily quota per
+   * model, so each extra model adds headroom at no cost. Override with a comma-separated
+   * GEMINI_FALLBACK_MODELS secret. A model Google has retired is skipped automatically.
+   */
+  geminiFallbackModels: (
+    get('GEMINI_FALLBACK_MODELS', 'GEMINI_FALLBACK_MODEL') ?? 'gemini-flash-lite-latest,gemini-2.5-flash,gemini-2.5-flash-lite'
+  )
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean),
   supabaseUrl: get('SUPABASE_URL') ?? '',
   /** Public key used to act as the signed-in user, so Row Level Security still applies. */
   supabaseKey: publishableKey() ?? '',

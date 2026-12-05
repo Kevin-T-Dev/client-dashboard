@@ -222,12 +222,13 @@ async function generate(request: ChatRequest, model: string): Promise<ChatReply>
 }
 
 /**
- * Tries the main model, and when its free quota is used up (429) switches to the lighter fallback
- * model, so Kelly gets the better answers while they last and never a "busy" message for quota alone.
+ * Tries the main model, then each fallback in turn when the one before has used up its free quota
+ * (429) or no longer exists (404, a retired model). Kelly gets the best model while its quota lasts
+ * and only sees "busy" once every model is used up for the day (quotas reset at midnight Pacific).
  * A 503 (temporarily overloaded) gets one retry on the same model after 2 seconds.
  */
 export async function reply(request: ChatRequest): Promise<ChatReply> {
-  const models = [...new Set([env.geminiModel, env.geminiFallbackModel])]
+  const models = [...new Set([env.geminiModel, ...env.geminiFallbackModels])]
   for (const [i, model] of models.entries()) {
     const last = i === models.length - 1
     for (let attempt = 1; ; attempt++) {
@@ -243,6 +244,14 @@ export async function reply(request: ChatRequest): Promise<ChatReply> {
         }
         if (status === 429 && !last) {
           console.warn(`Free quota used up for ${model} (429); switching to ${models[i + 1]}`)
+          break
+        }
+        if (status === 503 && !last) {
+          console.warn(`Gemini still overloaded (503) on ${model}; switching to ${models[i + 1]}`)
+          break
+        }
+        if (status === 404 && !last) {
+          console.warn(`Model ${model} not found (404, probably retired); switching to ${models[i + 1]}`)
           break
         }
         if (status === 429 || status === 503) {
