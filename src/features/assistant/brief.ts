@@ -1,3 +1,4 @@
+import { addDays, format, startOfDay } from 'date-fns'
 import { db } from '@/db/db'
 import { dayKey, fmtTime, todayKey } from '@/lib/dates'
 import i18n from '@/lib/i18n'
@@ -61,6 +62,78 @@ export async function buildBrief(name?: string): Promise<Brief> {
   if (overdue) lines.push(t('assistant.brief.tasksOverdue', { count: overdue }))
 
   return { lines, text: lines.join(' ') }
+}
+
+/** How far ahead the AI can see, so "what about next week?" has an answer. */
+const CONTEXT_DAYS = 14
+
+/**
+ * The next two weeks as plain lines for the AI, so Kelly can ask "what's after lunch?" or
+ * "am I free next Friday?". Titles, times, student names and places only: notes never leave the device.
+ */
+export async function buildContext(): Promise<string> {
+  const today = todayKey()
+  const start = startOfDay(new Date())
+  const lastDay = dayKey(addDays(start, CONTEXT_DAYS - 1))
+  const [sessions, appointments, tasks, students] = await Promise.all([
+    db.sessions.toArray(),
+    db.appointments.toArray(),
+    db.tasks.toArray(),
+    db.students.toArray(),
+  ])
+  const studentName = new Map(students.map((s) => [s.id, s.name]))
+
+  const items = [
+    ...sessions
+      .filter((s) => s.status !== 'cancelled')
+      .map((s) => ({
+        start: s.start,
+        line: [
+          `${fmtTime(s.start)}-${fmtTime(s.end)} yoga: ${s.title}`,
+          s.studentId && studentName.get(s.studentId) ? `with ${studentName.get(s.studentId)}` : '',
+          s.role === 'attending' ? '(attending as a student)' : '',
+          s.status === 'tbc' ? '(to be confirmed)' : '',
+          s.location ? `at ${s.location}` : '',
+        ],
+      })),
+    ...appointments
+      .filter((a) => a.status !== 'cancelled')
+      .map((a) => ({
+        start: a.start,
+        line: [
+          `${fmtTime(a.start)}-${fmtTime(a.end)} appointment: ${a.title} at ${a.provider}`,
+          a.status === 'tbc' ? '(to be confirmed)' : '',
+        ],
+      })),
+  ]
+    .filter((i) => dayKey(i.start) >= today && dayKey(i.start) <= lastDay)
+    .sort((x, y) => x.start.localeCompare(y.start))
+
+  // One heading per day, in English so the model reads dates reliably; it replies in Kelly's language.
+  const lines: string[] = [`Schedule for the next ${CONTEXT_DAYS} days (days not listed are free):`]
+  let current = ''
+  for (const item of items) {
+    const key = dayKey(item.start)
+    if (key !== current) {
+      current = key
+      const label = format(new Date(item.start), 'EEEE d MMMM')
+      lines.push(key === today ? `${label} (today):` : `${label}:`)
+    }
+    lines.push(`- ${item.line.filter(Boolean).join(' ')}`)
+  }
+  if (items.length === 0) lines.push('- nothing booked')
+
+  const openTasks = tasks
+    .filter((task) => task.column !== 'done' && task.dueDate && task.dueDate <= lastDay)
+    .sort((x, y) => x.dueDate!.localeCompare(y.dueDate!))
+  lines.push('Open tasks with due dates:')
+  for (const task of openTasks) {
+    const when = task.dueDate! < today ? `overdue since ${task.dueDate}` : `due ${task.dueDate}`
+    lines.push(`- ${task.title} (${when}, ${task.priority} priority)`)
+  }
+  if (openTasks.length === 0) lines.push('- none')
+
+  return lines.join('\n')
 }
 
 const HEARD_KEY = 'assistant-brief-heard'

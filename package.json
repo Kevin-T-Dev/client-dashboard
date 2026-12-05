@@ -6,6 +6,7 @@
   "scripts": {
     "start": "vite",
     "dev": "vite",
+    "server": "npm --prefix server run dev",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test": "node --test test/boot.test.mjs",

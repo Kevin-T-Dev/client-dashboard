@@ -87,6 +87,53 @@ Setting it up by hand instead of the blueprint: **New → Static Site**, build c
 
 > **Access:** the dashboard is behind Supabase Auth (see "Sign-in and accounts"). Run the auth migration and set the Site URL before sharing the Render link.
 
+## Assistant (voice + AI chat)
+
+A floating avatar on every page. It reads a daily brief built from local data (no AI), and answers questions by voice through a small server in `server/` that holds the Gemini key.
+
+- **Speech in and out** use the browser's Web Speech API: free, no keys. Voice input works in Chrome, Edge and Safari; Firefox gets the text box only.
+- **Avatar images** go in `public/avatar/` (see the README there). Without them a placeholder circle is shown.
+- **The server** (`server/`, Node 24, no build step) checks the Supabase login and `profiles.approved`, rate-limits each user (30 messages an hour), and calls Gemini. It sends only titles, times, student names and places for today and tomorrow, never notes.
+
+### Run it locally
+
+Put these in `server/.env` or the root `.env` (both are git-ignored):
+
+```env
+GEMINI_API_KEY=...            # Google AI Studio -> Get API key. Secret.
+GEMINI_MODEL=gemini-flash-latest
+VITE_SUPABASE_URL=...         # or SUPABASE_URL
+VITE_SUPABASE_PUBLISHABLE_KEY=...   # or SUPABASE_PUBLISHABLE_KEY
+```
+
+```bash
+cd server && npm install && cd ..
+npm run server     # terminal 1: assistant API on http://localhost:3000
+npm run dev        # terminal 2: the dashboard
+```
+
+In dev the dashboard calls `http://localhost:3000` unless `VITE_ASSISTANT_API_URL` says otherwise.
+
+### Deploy the server on Render
+
+**New → Web Service**, pick this repository, then:
+
+| Setting | Value |
+|---|---|
+| Name | `kelly-assistant` (any name; it becomes the URL) |
+| Root Directory | `server` |
+| Runtime | Node |
+| Build Command | `npm install` |
+| Start Command | `npm start` |
+| Instance Type | Free |
+| Health Check Path | `/health` (Advanced) |
+
+Environment variables: `GEMINI_API_KEY` (secret), `GEMINI_MODEL=gemini-flash-latest`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (same values as the dashboard), `ALLOWED_ORIGINS=https://kelly-dashboard.onrender.com`.
+
+Then on the **dashboard's** static site add `VITE_ASSISTANT_API_URL=https://<your-service>.onrender.com` and redeploy.
+
+The free instance sleeps after 15 idle minutes and takes about a minute to wake. The dashboard pings `/health` when it opens to hide most of that.
+
 ## Project layout
 
 ```

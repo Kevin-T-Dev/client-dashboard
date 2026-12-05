@@ -1,0 +1,23 @@
+{
+  "name": "client-dashboard-assistant",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Assistant API for the client dashboard: keeps the Gemini key off the browser.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --watch src/index.ts",
+    "start": "node src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "@supabase/supabase-js": "^2.119.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "~7.0.2"
+  }
+}
