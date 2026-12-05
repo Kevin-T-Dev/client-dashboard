@@ -168,7 +168,6 @@ function UserPanel({ collapsed }: { collapsed: boolean }) {
         />
         <div className="min-w-0 leading-tight">
           <div className="truncate text-sm font-medium text-stone-900">{name || auth.user?.email}</div>
-          <div className="truncate text-xs text-stone-500">{auth.user?.email}</div>
         </div>
       </div>
       <button
