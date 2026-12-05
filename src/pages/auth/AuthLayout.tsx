@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import { Brand } from '@/components/layout/Brand'
-import { LanguageSwitch } from '@/components/layout/LanguageSwitch'
 import { Card, CardBody } from '@/components/ui/Card'
 
 export interface AuthLayoutProps {
@@ -26,9 +25,6 @@ export function AuthLayout({ title, subtitle, children, footer }: AuthLayoutProp
           </CardBody>
         </Card>
         {footer && <p className="mt-4 text-center text-sm text-stone-500">{footer}</p>}
-        <div className="mt-6 flex justify-center">
-          <LanguageSwitch />
-        </div>
       </div>
     </div>
   )

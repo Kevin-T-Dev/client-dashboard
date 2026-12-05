@@ -1,8 +1,6 @@
-import i18n from '@/lib/i18n'
-
-/** BCP-47 tag the browser's speech engines expect for the app's current language. */
+/** The dashboard is Chinese-only, so speech in and out is Mandarin (Simplified Chinese). */
 export function speechLang(): string {
-  return i18n.language.startsWith('zh') ? 'zh-CN' : 'en-US'
+  return 'zh-CN'
 }
 
 export function canSpeak(): boolean {

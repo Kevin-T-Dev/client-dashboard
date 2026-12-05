@@ -40,12 +40,13 @@ function toDisplay(value: string, clockType: ClockType): string {
  * English uses a 12-hour clock and Chinese a 24-hour clock.
  */
 export function TimePicker({ value, onValueChange, step = 5, placeholder, disabled, id, className }: TimePickerProps) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const inputRef = useRef<HTMLInputElement>(null)
   const pickerRef = useRef<TimepickerUI | null>(null)
   const onChangeRef = useRef(onValueChange)
   const valueRef = useRef(value)
-  const clockType: ClockType = i18n.language.startsWith('zh') ? '24h' : '12h'
+  // Chinese-only interface: always the 24-hour clock.
+  const clockType: ClockType = '24h'
 
   useEffect(() => {
     onChangeRef.current = onValueChange

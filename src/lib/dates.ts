@@ -10,11 +10,11 @@ import {
   startOfDay,
   type Locale,
 } from 'date-fns'
-import { enUS, zhCN } from 'date-fns/locale'
-import i18n, { isZh } from '@/lib/i18n'
+import { zhCN } from 'date-fns/locale'
+import i18n from '@/lib/i18n'
 
 export function dateLocale(): Locale {
-  return isZh() ? zhCN : enUS
+  return zhCN
 }
 
 export const DAY_KEY = 'yyyy-MM-dd'
@@ -33,27 +33,27 @@ export function todayKey(): string {
 
 export function fmtTime(d: Date | string): string {
   const date = typeof d === 'string' ? parseISO(d) : d
-  return format(date, isZh() ? 'HH:mm' : 'h:mm a', { locale: dateLocale() })
+  return format(date, 'HH:mm', { locale: dateLocale() })
 }
 
 export function fmtDate(d: Date | string, withYear = false): string {
   const date = typeof d === 'string' ? parseISO(d) : d
   const year = withYear || !isSameYear(date, new Date())
-  const pattern = isZh() ? (year ? 'yyyy年M月d日' : 'M月d日') : year ? 'EEE, d MMM yyyy' : 'EEE, d MMM'
+  const pattern = year ? 'yyyy年M月d日' : 'M月d日'
   return format(date, pattern, { locale: dateLocale() })
 }
 
-/** Full date with weekday, e.g. "Thursday, 19 November 2026". */
+/** Full date with weekday, e.g. "2026年11月19日 星期四". */
 export function fmtLongDate(d: Date): string {
-  return format(d, isZh() ? 'yyyy年M月d日 EEEE' : 'EEEE, d MMMM yyyy', { locale: dateLocale() })
+  return format(d, 'yyyy年M月d日 EEEE', { locale: dateLocale() })
 }
 
 export function fmtMonth(d: Date): string {
-  return format(d, isZh() ? 'yyyy年M月' : 'MMMM yyyy', { locale: dateLocale() })
+  return format(d, 'yyyy年M月', { locale: dateLocale() })
 }
 
 export function fmtWeekday(d: Date): string {
-  return format(d, isZh() ? 'EEEEE' : 'EEE', { locale: dateLocale() })
+  return format(d, 'EEEEE', { locale: dateLocale() })
 }
 
 export function fmtDayLabel(d: Date | string): string {

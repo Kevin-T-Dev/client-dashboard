@@ -23,7 +23,7 @@ The dashboard supports creating, viewing, editing, and deleting records. In offl
 - **Tailwind CSS v4** for styling (Base UI ships no CSS, so every component is styled here)
 - **Dexie** (IndexedDB) + `dexie-react-hooks` for local persistence, incl. image blobs
 - **Supabase** (`@supabase/supabase-js`) as the cloud copy of the data and the `media` storage bucket; optional, see below
-- **i18next** + `react-i18next` for English and Simplified Chinese
+- **i18next** + `react-i18next` for the interface text (Simplified Chinese only)
 - **@dnd-kit** for the Kanban drag-and-drop
 - **react-router v8**, **date-fns**, **lucide-react** icons, **clsx**
 
@@ -145,7 +145,7 @@ src/
   components/
     ui/          Button, Card, Badge, Dialog, ConfirmDialog, Select, Field, Checkbox, Toaster,
                  ActionMenu, SectionTabs, TagInput, ImageUpload, MediaImage, StatTile, EmptyState…
-    layout/      AppShell (sidebar + mobile header), Brand, LanguageSwitch
+    layout/      AppShell (sidebar + mobile header), Brand
     calendar/    MonthCalendar, AgendaList
   pages/
     auth/        SignInPage, RegisterPage, ForgotPasswordPage, ResetPasswordPage, PendingApprovalPage, AuthLayout, PasswordInput
