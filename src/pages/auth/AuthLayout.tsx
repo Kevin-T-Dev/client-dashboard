@@ -15,7 +15,7 @@ export function AuthLayout({ title, subtitle, children, footer }: AuthLayoutProp
     <div className="flex min-h-dvh flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-sm animate-fade-in">
         <div className="mb-6 flex justify-center">
-          <Brand />
+          <Brand variant="auth" />
         </div>
         <Card>
           <CardBody className="pt-6">

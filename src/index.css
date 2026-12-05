@@ -30,6 +30,18 @@
   /* Assistant avatar: slow breathing when idle, quick pulse while talking without mouth frames. */
   --animate-avatar-breathe: avatar-breathe 4s ease-in-out infinite;
   --animate-avatar-talk: avatar-talk 0.45s ease-in-out infinite;
+  /* Floating assistant button: a slow up-and-down float so it catches the eye. */
+  --animate-avatar-bob: avatar-bob 3.2s ease-in-out infinite;
+
+  @keyframes avatar-bob {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-5px);
+    }
+  }
 
   @keyframes avatar-breathe {
     0%,
@@ -122,7 +134,8 @@ input[type="number"] {
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in,
   .animate-avatar-breathe,
-  .animate-avatar-talk {
+  .animate-avatar-talk,
+  .animate-avatar-bob {
     animation: none;
   }
 }

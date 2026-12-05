@@ -7,23 +7,20 @@ export interface ChatMessage {
   text: string
 }
 
-/** The assistant server. In local dev it defaults to the server's own port. */
-const BASE = (
-  import.meta.env.VITE_ASSISTANT_API_URL?.trim() || (import.meta.env.DEV ? 'http://localhost:3000' : '')
-).replace(/\/$/, '')
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/$/, '')
+const publishableKey = (
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? import.meta.env.VITE_SUPABASE_ANON_KEY
+)?.trim()
 
-/** Chat needs the server URL and a signed-in Supabase user. */
+/** Where the assistant runs: the "assistant" Supabase Edge Function. */
+const BASE = supabaseUrl ? `${supabaseUrl}/functions/v1/assistant` : ''
+
+/** Chat needs somewhere to send messages and a signed-in Supabase user. */
 export function chatAvailable(): boolean {
   return !!BASE && isSupabaseConfigured()
 }
 
-/**
- * Render's free plan puts the server to sleep after 15 idle minutes and takes about a minute to
- * wake. Pinging when the dashboard opens means it is usually awake by the time Kelly talks.
- */
-export function wakeServer(): void {
-  if (BASE) void fetch(`${BASE}/health`).catch(() => {})
-}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export type ChatErrorCode =
   | 'signed-out'
@@ -65,18 +62,38 @@ export async function sendChat(messages: ChatMessage[], context: ChatContext): P
 
   const now = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeStyle: 'short' }).format(new Date())
 
-  let res: Response
-  try {
-    res = await fetch(`${BASE}/chat`, {
+  const send = () =>
+    fetch(`${BASE}/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...(publishableKey ? { apikey: publishableKey } : {}),
+      },
       body: JSON.stringify({ messages: messages.slice(-20), lang: 'zh', now, context: context.text }),
-      // Long enough to ride out a cold start on Render's free plan.
-      signal: AbortSignal.timeout(75_000),
+      // Gemini usually answers in a few seconds; this leaves room for a slow reply.
+      signal: AbortSignal.timeout(45_000),
     })
-  } catch {
-    throw new ChatError('offline')
+
+  // A request can get lost on the way (a network blip, or Supabase's gateway answering 5xx before the
+  // function runs). Try once more after a short pause. Safe: nothing is changed until a reply arrives.
+  // Not retried: timeouts, and real answers such as 401, 403, 429 or 503 (busy, already retried server-side).
+  let res: Response | undefined
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      res = await send()
+      if (attempt === 1 && (res.status === 500 || res.status === 502 || res.status === 504 || res.status >= 520)) {
+        await sleep(1200)
+        continue
+      }
+      break
+    } catch (err) {
+      const timedOut = err instanceof DOMException && err.name === 'TimeoutError'
+      if (timedOut || attempt === 2) throw new ChatError('offline')
+      await sleep(1200)
+    }
   }
+  if (!res) throw new ChatError('offline')
   if (!res.ok) throw new ChatError(STATUS_CODES[res.status] ?? 'failed')
   const body = (await res.json()) as { reply?: string; items?: string[]; actions?: AssistantAction[] }
   if (!body.reply) throw new ChatError('failed')

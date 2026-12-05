@@ -1,13 +1,11 @@
 import {
   CalendarHeart,
   Flower2,
-  LayoutDashboard,
   ListTodo,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   RotateCcw,
-  UserRound,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -20,8 +18,8 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { notify } from '../ui/Toaster'
 import { Brand } from './Brand'
 
+/** Pages in the sidebar. Home isn't listed: the avatar at the top of the sidebar links there. */
 const nav = [
-  { to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard, end: true },
   { to: '/tasks', labelKey: 'nav.tasks', icon: ListTodo, end: false },
   { to: '/yoga', labelKey: 'nav.yoga', icon: Flower2, end: false },
   { to: '/appointments', labelKey: 'nav.appointments', icon: CalendarHeart, end: false },
@@ -74,6 +72,32 @@ function TabBar() {
       className="fixed inset-x-0 bottom-0 z-30 border-t border-brand-100 bg-white/90 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_-8px_rgb(214_61_134/0.18)] backdrop-blur-md md:hidden"
     >
       <div className="grid grid-cols-4">
+        {/* Home tab uses Kelly's avatar as its icon, matching the avatar in the sidebar. */}
+        <NavLink
+          to="/"
+          end
+          className={({ isActive }) =>
+            cn(
+              'flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 pt-1 pb-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-500',
+              isActive ? 'text-brand-700' : 'text-stone-500 active:text-brand-700',
+            )
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <img
+                src="/avatar/dashboard-icon.webp"
+                alt=""
+                draggable={false}
+                className={cn(
+                  'size-8 rounded-full object-cover transition-shadow select-none',
+                  isActive ? 'ring-2 ring-brand-500 ring-offset-1' : 'ring-1 ring-brand-100',
+                )}
+              />
+              <span className="max-w-full truncate">{t('nav.dashboard')}</span>
+            </>
+          )}
+        </NavLink>
         {nav.map((item) => (
           <NavLink
             key={item.to}
@@ -114,12 +138,13 @@ function UserPanel({ collapsed }: { collapsed: boolean }) {
   if (collapsed) {
     return (
       <div className="flex flex-col items-center gap-1">
-        <div
+        <img
+          src="/avatar/login-icon.webp"
+          alt=""
           title={name || auth.user?.email}
-          className="flex size-8 items-center justify-center rounded-full bg-brand-100 text-brand-700"
-        >
-          <UserRound size={16} />
-        </div>
+          draggable={false}
+          className="size-10 rounded-full object-cover shadow-sm ring-2 ring-brand-200 select-none"
+        />
         <button
           type="button"
           onClick={() => void auth.signOut()}
@@ -135,9 +160,12 @@ function UserPanel({ collapsed }: { collapsed: boolean }) {
   return (
     <div className="rounded-xl border border-brand-100 bg-white/70 p-3">
       <div className="flex items-center gap-2">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-brand-100 text-brand-700">
-          <UserRound size={16} />
-        </div>
+        <img
+          src="/avatar/login-icon.webp"
+          alt=""
+          draggable={false}
+          className="size-11 shrink-0 rounded-full object-cover shadow-sm ring-2 ring-brand-200 select-none"
+        />
         <div className="min-w-0 leading-tight">
           <div className="truncate text-sm font-medium text-stone-900">{name || auth.user?.email}</div>
           <div className="truncate text-xs text-stone-500">{auth.user?.email}</div>
@@ -177,15 +205,19 @@ export function AppShell() {
           collapsed ? 'w-[4.5rem] px-3' : 'w-60 px-4',
         )}
       >
-        <div className={cn('flex items-center gap-2', collapsed ? 'flex-col' : 'justify-between')}>
-          <Brand compact={collapsed} />
+        <div className={cn('relative flex items-center gap-2', collapsed ? 'flex-col' : 'justify-center pt-2')}>
+          <Brand variant={collapsed ? 'compact' : 'sidebar'} />
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? t('shell.expand') : t('shell.collapse')}
             aria-expanded={!collapsed}
             title={collapsed ? t('shell.expand') : t('shell.collapse')}
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-stone-400 hover:bg-brand-50 hover:text-brand-800 focus-visible:outline-2 focus-visible:outline-brand-500"
+            className={cn(
+              'flex size-8 shrink-0 items-center justify-center rounded-lg text-stone-400 hover:bg-brand-50 hover:text-brand-800 focus-visible:outline-2 focus-visible:outline-brand-500',
+              // Expanded: tucked into the corner so the avatar stays centred.
+              !collapsed && 'absolute -top-2 -right-1',
+            )}
           >
             {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
           </button>
@@ -218,7 +250,7 @@ export function AppShell() {
         <header className="sticky top-0 z-20 border-b border-brand-100 bg-white/80 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-md md:hidden">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <Brand />
+              <Brand variant="header" />
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {auth.configured && (
@@ -235,7 +267,7 @@ export function AppShell() {
             </div>
           </div>
         </header>
-        <main className="relative mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:px-8 md:py-8">
+        <main className="relative mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-[calc(11rem+env(safe-area-inset-bottom))] md:px-8 md:pt-8 md:pb-32">
           <div key={location.pathname} className="animate-fade-in">
             <Outlet />
           </div>
