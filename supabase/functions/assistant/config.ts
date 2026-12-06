@@ -38,7 +38,7 @@ export const config = {
    * GEMINI_FALLBACK_MODELS secret. A model Google has retired is skipped automatically.
    */
   geminiFallbackModels: (
-    get('GEMINI_FALLBACK_MODELS', 'GEMINI_FALLBACK_MODEL') ?? 'gemini-flash-lite-latest,gemini-2.5-flash,gemini-2.5-flash-lite'
+    get('GEMINI_FALLBACK_MODELS', 'GEMINI_FALLBACK_MODEL') ?? 'gemini-2.5-flash,gemini-flash-lite-latest,gemini-2.5-flash-lite'
   )
     .split(',')
     .map((m) => m.trim())

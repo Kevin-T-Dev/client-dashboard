@@ -148,14 +148,6 @@ export function askFor(draft: Draft): string {
 }
 
 const ASKS_BACK = /[？?]\s*$/
-/** Words that show the AI's own question already covers a missing detail. */
-const FIELD_WORDS: Record<Field, RegExp> = {
-  title: /名|叫什么|项目/,
-  date: /哪.?天|日期|几号/,
-  time: /几点|时间/,
-  location: /哪里|地点|在哪/,
-  provider: /店|哪家/,
-}
 
 /**
  * Reads Gemini's JSON answer; falls back to plain text if it isn't valid JSON.
@@ -178,11 +170,9 @@ export function parseReply(raw: string, previous: Draft | null = null): ChatRepl
     if (draft) {
       // Something is still missing: ask for exactly what the form needs. The AI's own question is kept
       // when it has one; otherwise (or if it wrongly claims the item was added) the app's question is used.
-      if (!ASKS_BACK.test(reply) || CLAIMS_DONE.test(reply)) reply = askFor(draft)
-      else if (actions.length === 0 && !draft.missing.some((f) => FIELD_WORDS[f].test(reply))) {
-        // Its question is about something else: add the missing details so nothing is skipped.
-        reply = `${reply} ${askFor(draft)}`
-      }
+      // The app's own question always matches the card exactly (the AI's wording could ask for things
+      // she already gave). Anything else that was done in the same reply is kept in front of it.
+      reply = actions.length > 0 && !ASKS_BACK.test(reply) ? `${reply} ${askFor(draft)}` : askFor(draft)
     } else if (reply && actions.length === 0 && CLAIMS_DONE.test(reply)) {
       // Never let Kelly believe something was saved when it wasn't.
       console.warn(`Reply claims a change but none of the ${asked} actions were usable`)
@@ -226,6 +216,8 @@ async function generate(request: ChatRequest, model: string, timeoutMs: number):
       responseMimeType: 'application/json',
       responseSchema: RESPONSE_SCHEMA,
       abortSignal: timeout,
+      // 2.5 Flash "thinks" before answering by default, which is slow; this task doesn't need it.
+      ...(/^gemini-2\.5-flash/.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
     },
   })
   // Belt and braces: give up even if the SDK ignores the abort signal.
