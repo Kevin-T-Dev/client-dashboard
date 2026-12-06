@@ -82,6 +82,7 @@ export const ACTION_SCHEMA = {
     date: { type: Type.STRING, description: 'yyyy-MM-dd' },
     time: { type: Type.STRING, description: 'HH:mm, 24-hour' },
     durationMinutes: { type: Type.INTEGER },
+    endTime: { ...str, description: 'HH:mm, when she gives an end time ("9点到10点" → time 09:00, endTime 10:00)' },
     priority: oneOf(PRIORITIES),
     area: oneOf(AREAS),
     sessionKind: oneOf(SESSION_KINDS),
@@ -99,6 +100,16 @@ export const ACTION_SCHEMA = {
 export const ACTION_RULES = [
   'You can change her data by adding entries to "actions". Only do it when her latest message clearly asks',
   'for that change; never for a question, a maybe, or something said earlier that was already handled.',
+  'Fill each field with only its own detail, copied from her words. Never put the whole request, a',
+  'sentence or other details into "title" or "location". title = a short name of 2 to 12 characters;',
+  'location = only the place; time = the start in 24-hour HH:mm; endTime = the end if she gives one.',
+  'Examples (today 2026-12-06, a Sunday):',
+  '- "帮我create一个yoga课 地点在eco botanic的yoga pelangi 早上9点开始到早上10点" →',
+  '  {"type":"create_session","title":"Yoga课","location":"Eco Botanic Yoga Pelangi","time":"09:00",',
+  '  "endTime":"10:00"} (no day given: leave date out; the app will ask)',
+  '- "下星期三下午3点在 Glow 做脸" → {"type":"create_appointment","title":"做脸","provider":"Glow",',
+  '  "category":"facial","date":"2026-12-09","time":"15:00"}',
+  '- "提醒我买瑜伽垫" → {"type":"create_task","title":"买瑜伽垫"}',
   'Available actions and what each needs:',
   '- create_task: title (required); date = due date if she gives one; priority (default medium);',
   '  area: yoga, appointments or others (default others).',
@@ -137,6 +148,24 @@ export const ACTION_RULES = [
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 const REF = /^[sat]\d{1,3}$/
+
+/** Minutes from start to end on the same day ("09:00" → "10:30" = 90), if that's a sensible length. */
+function minutesBetween(start: string, end: string): number | undefined {
+  const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))
+  const diff = toMin(end) - toMin(start)
+  return diff >= 5 && diff <= 600 ? diff : undefined
+}
+
+/**
+ * A title or place, rejected when the AI has stuffed a sentence into it ("瑜伽课观摩或练习，待定主题，
+ * 地点在…"). Rejected means missing, so the app asks Kelly for it instead of saving a paragraph.
+ */
+function shortName(value: unknown, max = 40): string | undefined {
+  const v = text(value, 200)
+  if (!v) return undefined
+  const sentence = /[，。；！？,;!?]/.test(v) && v.length > 15
+  return v.length > max || sentence ? undefined : v
+}
 
 function text(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -182,14 +211,17 @@ export function cleanActions(raw: unknown, draft?: Draft | null): CleanResult {
     const date = typeof a.date === 'string' && DATE.test(a.date) ? a.date : undefined
     const time = typeof a.time === 'string' && TIME.test(a.time) ? a.time : undefined
     const ref = typeof a.ref === 'string' && REF.test(a.ref) ? a.ref : undefined
+    const endTime = typeof a.endTime === 'string' && TIME.test(a.endTime) ? a.endTime : undefined
     const duration =
       typeof a.durationMinutes === 'number' && a.durationMinutes >= 5 && a.durationMinutes <= 600
         ? Math.round(a.durationMinutes)
-        : undefined
+        : time && endTime
+          ? minutesBetween(time, endTime)
+          : undefined
     const action: Action = {
       type,
       ref,
-      title: text(a.title, 120),
+      title: shortName(a.title),
       date,
       time,
       durationMinutes: duration,
@@ -198,7 +230,7 @@ export function cleanActions(raw: unknown, draft?: Draft | null): CleanResult {
       sessionKind: pick(a.sessionKind, SESSION_KINDS),
       role: pick(a.role, ROLES),
       studentName: text(a.studentName, 60),
-      location: text(a.location, 120),
+      location: shortName(a.location, 80),
       provider: text(a.provider, 80),
       category: pick(a.category, CATEGORIES),
     }
