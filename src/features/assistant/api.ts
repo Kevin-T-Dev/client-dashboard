@@ -83,8 +83,8 @@ export async function sendChat(
         ...(publishableKey ? { apikey: publishableKey } : {}),
       },
       body: JSON.stringify({ messages: messages.slice(-20), lang: 'zh', now, context: context.text, draft }),
-      // Gemini usually answers in a few seconds; this leaves room for a slow reply.
-      signal: AbortSignal.timeout(45_000),
+      // The server gives up and answers "busy" after about 40 s, so this only trips if the network drops.
+      signal: AbortSignal.timeout(50_000),
     })
 
   // A request can get lost on the way (a network blip, or Supabase's gateway answering 5xx before the

@@ -203,8 +203,17 @@ export class GeminiBusyError extends Error {}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function generate(request: ChatRequest, model: string): Promise<ChatReply> {
-  const result = await gemini().models.generateContent({
+/** Longest one model may take before the next one is tried (Gemini sometimes hangs instead of failing). */
+const MODEL_TIMEOUT_MS = 15_000
+/** Stop trying more models after this, so the app (which waits 50 s) always gets an answer. */
+const TOTAL_BUDGET_MS = 38_000
+
+class ModelTimeoutError extends Error {}
+
+async function generate(request: ChatRequest, model: string, timeoutMs: number): Promise<ChatReply> {
+  const started = Date.now()
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const call = gemini().models.generateContent({
     model,
     contents: request.messages.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
@@ -216,9 +225,21 @@ async function generate(request: ChatRequest, model: string): Promise<ChatReply>
       temperature: 0.3,
       responseMimeType: 'application/json',
       responseSchema: RESPONSE_SCHEMA,
+      abortSignal: timeout,
     },
   })
-  return parseReply(result.text ?? '', request.draft ?? null)
+  // Belt and braces: give up even if the SDK ignores the abort signal.
+  const timer = new Promise<never>((_, reject) =>
+    timeout.addEventListener('abort', () => reject(new ModelTimeoutError(`${model} took over ${timeoutMs} ms`))),
+  )
+  try {
+    const result = await Promise.race([call, timer])
+    console.log(`Gemini ${model} answered in ${Date.now() - started} ms`)
+    return parseReply(result.text ?? '', request.draft ?? null)
+  } catch (err) {
+    if (timeout.aborted) throw new ModelTimeoutError(`${model} took over ${timeoutMs} ms`)
+    throw err
+  }
 }
 
 /**
@@ -229,12 +250,24 @@ async function generate(request: ChatRequest, model: string): Promise<ChatReply>
  */
 export async function reply(request: ChatRequest): Promise<ChatReply> {
   const models = [...new Set([env.geminiModel, ...env.geminiFallbackModels])]
+  const deadline = Date.now() + TOTAL_BUDGET_MS
   for (const [i, model] of models.entries()) {
-    const last = i === models.length - 1
     for (let attempt = 1; ; attempt++) {
+      const left = deadline - Date.now()
+      // Out of time: answer "busy" now rather than let the app give up with "can't connect".
+      if (left < 4_000) {
+        console.warn(`Gave up after ${TOTAL_BUDGET_MS} ms without an answer (last tried ${model})`)
+        throw new GeminiBusyError()
+      }
+      const last = i === models.length - 1
       try {
-        return await generate(request, model)
+        return await generate(request, model, Math.min(MODEL_TIMEOUT_MS, left))
       } catch (err) {
+        if (err instanceof ModelTimeoutError) {
+          console.warn(`${err.message}; ${last ? 'no more models to try' : `switching to ${models[i + 1]}`}`)
+          if (last) throw new GeminiBusyError()
+          break
+        }
         const status = (err as { status?: number }).status
         const message = err instanceof Error ? err.message : String(err)
         if (status === 503 && attempt === 1) {

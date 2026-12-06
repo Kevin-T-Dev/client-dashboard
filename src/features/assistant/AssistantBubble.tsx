@@ -22,7 +22,7 @@ import { ChatError, chatAvailable, sendChat, type ChatDraft, type ChatMessage } 
 import { Avatar, type Mood, type Reaction } from './Avatar'
 import { briefPending, buildBrief, buildContext, markBriefHeard, type ItemRef } from './brief'
 import { ScheduleCards } from './ScheduleCards'
-import { canSpeak, speak, stopSpeaking } from './speech'
+import { canSpeak, speak, stopSpeaking, unlockSpeech } from './speech'
 import { useSpeechInput, type SpeechInputError } from './useSpeechInput'
 
 type View = 'closed' | 'panel'
@@ -146,6 +146,8 @@ export function AssistantBubble() {
     const brief = await buildBrief(name || undefined)
     markBriefHeard()
     setPending(false)
+    // The brief is ready; don't leave the input locked on "请稍等…" while the voice starts (or fails to).
+    setMood('idle')
     setThread((items) =>
       items[items.length - 1]?.text === brief.text
         ? items
@@ -342,6 +344,8 @@ export function AssistantBubble() {
 
   // Opening is a tap, which is what lets the browser play sound. Play the brief once a day.
   const open = () => {
+    // Must run inside this tap, or iPhones won't let the brief be read aloud.
+    unlockSpeech()
     setShowTip(false)
     setView('panel')
     if (pending) void playBrief()
