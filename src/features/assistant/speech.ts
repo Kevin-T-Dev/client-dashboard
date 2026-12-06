@@ -40,24 +40,70 @@ export interface SpeakHandlers {
 }
 
 /**
+ * iPhone and iPad only allow speech that starts during a tap. Call this inside the tap that opens the
+ * assistant: speaking a silent, empty line there "unlocks" speech for the rest of the visit, so the
+ * daily brief can play a moment later, after it has been built.
+ */
+export function unlockSpeech(): void {
+  if (!canSpeak()) return
+  try {
+    const silent = new SpeechSynthesisUtterance(' ')
+    silent.volume = 0
+    speechSynthesis.speak(silent)
+  } catch {
+    // Nothing to unlock on this browser.
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
  * Read text aloud with the device's own voices. Free, and nothing leaves the device.
- * Browsers only allow this after the user has tapped something on the page.
+ * Some browsers (notably on iPhone) silently refuse to speak and never fire any event, so two
+ * watchdogs make sure `onEnd` always runs: one if speech hasn't started within 2.5 s, and one after
+ * the longest the text could reasonably take. Without them the assistant would stay on "请稍等…".
  */
 export async function speak(text: string, { onStart, onEnd }: SpeakHandlers = {}): Promise<void> {
   if (!canSpeak()) {
     onEnd?.()
     return
   }
+  let finished = false
+  let started = false
+  const timers: ReturnType<typeof setTimeout>[] = []
+  const finish = () => {
+    if (finished) return
+    finished = true
+    timers.forEach(clearTimeout)
+    onEnd?.()
+  }
+
   speechSynthesis.cancel()
+  // Safari can drop an utterance queued in the same moment as cancel(); a short pause avoids that.
+  await sleep(60)
   const lang = speechLang()
   const utterance = new SpeechSynthesisUtterance(text)
   utterance.lang = lang
   utterance.voice = pickVoice(await loadVoices(), lang)
   utterance.rate = 1
-  utterance.onstart = () => onStart?.()
-  utterance.onend = () => onEnd?.()
-  utterance.onerror = () => onEnd?.()
+  utterance.onstart = () => {
+    started = true
+    onStart?.()
+  }
+  utterance.onend = finish
+  utterance.onerror = finish
   speechSynthesis.speak(utterance)
+
+  timers.push(
+    setTimeout(() => {
+      if (!started && !speechSynthesis.speaking) {
+        speechSynthesis.cancel()
+        finish()
+      }
+    }, 2500),
+    // About 4 Chinese characters a second, plus slack; ends a voice that never reports finishing.
+    setTimeout(finish, 5000 + text.length * 350),
+  )
 }
 
 export function stopSpeaking(): void {
