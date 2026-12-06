@@ -149,6 +149,24 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 const REF = /^[sat]\d{1,3}$/
 
+/** "2026-12-13", "2026-12-13T09:00:00Z" or "2026-12-3" → "2026-12-13"-style date, else undefined. */
+function normDate(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const m = value.match(/(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (!m) return undefined
+  const v = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`
+  return DATE.test(v) ? v : undefined
+}
+
+/** "9:00", "09:00:00" or "2026-12-13T09:00:00Z" → "09:00", else undefined. */
+function normTime(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const m = value.match(/(?:^|T|\s)(\d{1,2}):(\d{2})/)
+  if (!m) return undefined
+  const v = `${m[1].padStart(2, '0')}:${m[2]}`
+  return TIME.test(v) ? v : undefined
+}
+
 /** Minutes from start to end on the same day ("09:00" → "10:30" = 90), if that's a sensible length. */
 function minutesBetween(start: string, end: string): number | undefined {
   const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))
@@ -161,10 +179,21 @@ function minutesBetween(start: string, end: string): number | undefined {
  * 地点在…"). Rejected means missing, so the app asks Kelly for it instead of saving a paragraph.
  */
 function shortName(value: unknown, max = 40): string | undefined {
-  const v = text(value, 200)
+  // Weaker models sometimes glue a date onto the name ("测试瑜伽课S2026-12-13T09:00:00Z"): cut it off.
+  const v = text(typeof value === 'string' ? value.replace(/\s*[A-Z]?\d{4}-\d{1,2}-\d{1,2}.*$/, '') : value, 200)
   if (!v) return undefined
   const sentence = /[，。；！？,;!?]/.test(v) && v.length > 15
   return v.length > max || sentence ? undefined : v
+}
+
+/**
+ * A place or address. Commas are normal in an address ("C01-04, Sky Trees, Jalan Indah 15/2"), so only
+ * a full sentence (。！？) or something far too long counts as the AI stuffing other details in.
+ */
+function placeName(value: unknown): string | undefined {
+  const v = text(value, 300)
+  if (!v) return undefined
+  return v.length > 150 || /[。！？!?]/.test(v) ? undefined : v
 }
 
 function text(value: unknown, max: number): string | undefined {
@@ -208,10 +237,10 @@ export function cleanActions(raw: unknown, draft?: Draft | null): CleanResult {
     const a = item as Record<string, unknown>
     const type = pick(a.type, ACTION_TYPES)
     if (!type) continue
-    const date = typeof a.date === 'string' && DATE.test(a.date) ? a.date : undefined
-    const time = typeof a.time === 'string' && TIME.test(a.time) ? a.time : undefined
+    const date = normDate(a.date)
+    const time = normTime(a.time)
     const ref = typeof a.ref === 'string' && REF.test(a.ref) ? a.ref : undefined
-    const endTime = typeof a.endTime === 'string' && TIME.test(a.endTime) ? a.endTime : undefined
+    const endTime = normTime(a.endTime)
     const duration =
       typeof a.durationMinutes === 'number' && a.durationMinutes >= 5 && a.durationMinutes <= 600
         ? Math.round(a.durationMinutes)
@@ -230,7 +259,7 @@ export function cleanActions(raw: unknown, draft?: Draft | null): CleanResult {
       sessionKind: pick(a.sessionKind, SESSION_KINDS),
       role: pick(a.role, ROLES),
       studentName: text(a.studentName, 60),
-      location: shortName(a.location, 80),
+      location: placeName(a.location),
       provider: text(a.provider, 80),
       category: pick(a.category, CATEGORIES),
     }
@@ -239,7 +268,8 @@ export function cleanActions(raw: unknown, draft?: Draft | null): CleanResult {
     // A location given explicitly overrides an earlier "skip".
     if (action.location && action.skipped) action.skipped = action.skipped.filter((f) => f !== 'location')
     // Carry over what Kelly already gave for the item being filled in, if the AI didn't repeat it.
-    if (draft && draft.action.type === type) {
+    // Not into a different new item of the same kind (another name), which starts fresh.
+    if (draft && draft.action.type === type && (!action.title || !draft.action.title || action.title === draft.action.title)) {
       for (const [key, value] of Object.entries(draft.action)) {
         const k = key as keyof Action
         if (action[k] === undefined) (action as unknown as Record<string, unknown>)[k] = value
